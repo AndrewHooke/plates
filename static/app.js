@@ -615,3 +615,138 @@ function stopMonitor() {
   S.banner = null; S.events = new Map(); S.bl = []; S.excluded = []; S.blLoaded = false; S.historyLoaded = false; S.loadingHistory = false;
   renderBanner(); renderCamsB(); renderBlacklist();
 }
+
+/* ================= чёрный список (камеры А) ================= */
+async function refreshBlacklist() {
+  const g = gen;
+  if (!S.session) return;
+  try {
+    const [bl, ex] = await Promise.all([api('GET', '/api/blacklist'), api('GET', '/api/blacklist/excluded')]);
+    if (g !== gen) return;
+    clrErr('blacklist');
+    const nb = Array.isArray(bl) ? bl : [], ne = Array.isArray(ex) ? ex : [];
+    if (S.blLoaded) {
+      const prev = new Set(S.bl.map(r => r.plate));
+      nb.forEach(r => {
+        if (!prev.has(r.plate)) { S.blFlash.add(r.plate); setTimeout(() => S.blFlash.delete(r.plate), 1000); }
+      });
+    }
+    S.bl = nb; S.excluded = ne; S.blLoaded = true;
+  } catch (e) {
+    if (g !== gen) return;
+    if (!sessionLost(e)) setErr('blacklist', e, refreshBlacklist);
+  }
+  if (g === gen) renderBlacklist();
+}
+
+function remainClass(d) { return d <= 3 ? ' warn' : d <= 7 ? ' mid' : ''; }
+function renderBlacklist() {
+  const n = S.bl.length;
+  $$('.js-active-count').forEach(el => { el.textContent = String(n); });
+  $('#stat-excluded').textContent = String(S.excluded.length);
+  const s = S.session;
+  $('#stat-cams-a').textContent = String(s ? s.cameras_a.length : 0);
+  $('#stat-window').textContent = s ? fmtShort(s.lookback_minutes) : '—';
+  $$('.js-expiry').forEach(el => { el.textContent = String(S.config.expiry_days || 20); });
+
+  const f = normPlate(S.filter);
+  const rows = S.bl.filter(r => !f || String(r.plate).toUpperCase().includes(f));
+  setHTML($('#bl-rows'), rows.map(r => {
+    const d = Number(r.days_remaining);
+    const busy = S.busy['x' + r.plate] ? ' disabled' : '';
+    return `<div class="trow${S.blFlash.has(r.plate) ? ' flash' : ''}">` +
+      `<span class="plate">${esc(r.plate)}</span><span class="tcam">${esc(r.camera_id)}</span>` +
+      `<span class="r ttime">${esc(fmtTime(r.event_time))}</span>` +
+      `<span class="r"><span class="remain${remainClass(d)}">${isNaN(d) ? '—' : pDays(d)}</span></span>` +
+      `<span class="r"><button class="delbtn" data-act="del" data-plate="${esc(r.plate)}" title="Удалить из списка" aria-label="Удалить"${busy}><i class="ti ti-trash"></i>Удалить</button></span></div>`;
+  }).join(''));
+  const empty = $('#bl-empty');
+  empty.hidden = rows.length > 0;
+  empty.textContent = S.bl.length && !rows.length ? 'Ничего не найдено' : (S.blLoaded ? 'Нет активных записей' : 'Загрузка…');
+
+  $('#bl-excluded').hidden = !S.excluded.length;
+  setHTML($('#bl-excluded-rows'), S.excluded.map(r => {
+    const busy = S.busy['x' + r.plate] ? ' disabled' : '';
+    return '<div class="trow exc">' +
+      `<span class="plate">${esc(r.plate)}</span><span class="tcam">${esc(r.camera_id || '—')}</span>` +
+      `<span class="r ttime">${esc(fmtTime(r.event_time))}</span><span class="tx">исключён</span>` +
+      `<span class="r"><button class="restbtn" data-act="restore" data-plate="${esc(r.plate)}" title="Восстановить" aria-label="Восстановить"${busy}><i class="ti ti-arrow-back-up"></i>Восстановить</button></span></div>`;
+  }).join(''));
+}
+
+async function blAction(plate, kind) {
+  const key = 'x' + plate;
+  if (S.busy[key]) return;
+  const g = gen;
+  S.busy[key] = true; renderBlacklist();
+  try {
+    if (kind === 'del') await api('POST', '/api/blacklist/exclude', { plate });
+    else await api('DELETE', '/api/blacklist/exclude/' + encodeURIComponent(plate));
+    if (g !== gen) return;
+    clrErr('action');
+    delete S.busy[key];
+    await refreshBlacklist();
+    renderCamsB();
+  } catch (e) {
+    if (g !== gen) return;
+    if (!sessionLost(e)) setErr('action', e, () => blAction(plate, kind));
+  } finally {
+    delete S.busy[key];
+    if (g === gen) renderBlacklist();
+  }
+}
+$('#tab-a').addEventListener('click', e => {
+  const b = e.target.closest('[data-act]'); if (!b) return;
+  if (b.dataset.act === 'del' || b.dataset.act === 'restore') blAction(b.dataset.plate, b.dataset.act);
+});
+const filterInput = $('#filter-input');
+filterInput.addEventListener('input', () => {
+  S.filter = filterInput.value; $('#filter-clear').hidden = !S.filter; renderBlacklist();
+});
+$('#filter-clear').addEventListener('click', () => {
+  filterInput.value = ''; S.filter = ''; $('#filter-clear').hidden = true; renderBlacklist(); filterInput.focus();
+});
+
+/* ================= запуск ================= */
+async function boot() {
+  const [cfg, cams, cur] = await Promise.allSettled([
+    api('GET', '/api/config'), api('GET', '/api/cameras?days=30'), api('GET', '/api/session/current'),
+  ]);
+  let failed = null;
+  if (cfg.status === 'fulfilled' && cfg.value) {
+    Object.assign(S.config, cfg.value);
+    if (!S.session) S.loadDays = S.config.history_days_default || 2;
+  } else if (cfg.status === 'rejected') failed = cfg.reason;
+  buildChips();
+  if (cams.status === 'fulfilled') { S.cameras = Array.isArray(cams.value) ? cams.value : []; S.camsLoaded = true; }
+  else failed = failed || cams.reason;
+
+  let sess = null;
+  if (cur.status === 'fulfilled') sess = cur.value;
+  else if (!(cur.reason && cur.reason.status === 404)) failed = failed || cur.reason;
+
+  if (failed) setErr('boot', failed, boot); else clrErr('boot');
+
+  if (sess && sess.active !== false && Array.isArray(sess.cameras_b) && !S.session) {
+    S.session = sess;
+    applySessionToSetup(sess);
+    startMonitor();
+    go('monitor', 'b');
+  } else if (!S.session) {
+    renderLoad(); renderRange();
+  }
+  renderCams();
+}
+
+function init() {
+  applyTheme(store.get('stf-theme') === 'light' ? 'light' : 'dark');
+  applySidebar(store.get('stf-sidebar') === 'collapsed' ? 'collapsed' : 'expanded');
+  tick(); setInterval(tick, 1000);
+  buildChips();
+  slider.value = String(S.rangeP);
+  renderRange(); renderLoad(); renderCams(); renderChrome(); renderBlacklist();
+  boot();
+}
+init();
+
+})();
