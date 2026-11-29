@@ -183,7 +183,7 @@ def report(conn, eng, t, cand, cols, cnt, idx, pk):
     print("\n# --- готовый блок env-маппинга ---")
     print(f"RECOGNITION_DB_URL=<тот же URL, что передан в explore_db>")
     print(f"DB_TABLE={t}\nCOL_ID={idc or '<id>'}\nCOL_PLATE={plate}\nCOL_TIME={tcol}\n"
-          f"COL_CAMERA={cam or '<camera>'}\nCOL_PHOTO={photo or ''}\nCOL_CONFIDENCE={conf or ''}\nCOL_CAMERA_NAME=")
+          f"COL_CAMERA={cam or '<camera>'}\nCOL_PHOTO={photo or ''}\nCOL_CONFIDENCE={conf or ''}")
 
 
 if __name__ == "__main__":

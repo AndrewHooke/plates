@@ -5,12 +5,13 @@
 ## Архитектура
 
 ```
-камера (ISAPI alertStream) -> ingest.py -> БД распознавания (SQLite, WAL) -> FastAPI (app/) -> UI (static/)
+cameras.json -> ingest.py -> (процесс на камеру: ISAPI alertStream) -> БД распознавания (SQLite, WAL) -> FastAPI (app/) -> UI (static/)
                                  \-> data/photos/<stamp>_N.jpg  ---------------^
 ```
 
 - `anpr_listener.py` — клиент камеры iFLOW (digest, alertStream, автопереподключение).
-- `ingest.py` — пишет события в таблицу `events`; `--demo` — генерация данных без камеры.
+- `ingest.py` — читает `cameras.json`, на каждую включённую камеру запускает дочерний процесс и пишет события в таблицу `events`.
+- `app/cameras.py` — чтение и проверка `cameras.json`.
 - `app/` — бэкенд (читает БД распознавания только на чтение, свои данные хранит в `LOCAL_DB_PATH`).
 - `static/` — веб-интерфейс, отдаётся бэкендом на `/`.
 - `tools/explore_db.py` — разведка схемы чужой БД; `docs/DB_MAPPING.md` — маппинг; `docs/CONTRACT.md` — контракт API.
@@ -25,19 +26,39 @@ cp .env.example .env     # и отредактировать
 
 Переменные из `.env` нужно экспортировать в окружение процесса (`set -a; . ./.env; set +a`) либо задавать через `EnvironmentFile` в systemd. `ingest.py` сам `.env` не читает.
 
+## Камеры
+
+Камеры задаются отдельным файлом `cameras.json` в корне проекта (путь можно изменить переменной `CAMERAS_FILE`). Файл содержит пароли и не попадает в git; образец — `cameras.example.json`.
+
+```bash
+cp cameras.example.json cameras.json    # и отредактировать
+```
+
+```json
+{"cameras": [
+  {"id": "CAM-103", "name": "Зона АЧС-1", "host": "192.168.1.3", "port": 80,
+   "user": "admin", "password": "...", "enabled": true}
+]}
+```
+
+- `id` (уникальный) и `host` обязательны; `name` по умолчанию равен `id`; `port` по умолчанию 80, `enabled` — true. `enabled: false` отключает приём событий (история остаётся доступной).
+- Роли А/Б в файле не хранятся — оператор назначает их в интерфейсе.
+- Если файла нет или он пуст, система запускается с пустым списком камер (в логе предупреждение, в интерфейсе — «Камеры не добавлены в cameras.json»). Ошибка в файле (нет `id`/`host`, повторяющийся `id`, неверный JSON) — бэкенд и ingest не стартуют и выводят понятное сообщение.
+- Файл читается при старте: после правок перезапустите бэкенд и ingest.
+- Бэкенд показывает только камеры из `cameras.json`; события других `camera_id` в БД игнорируются.
+
 ## Запуск
 
 ```bash
-# 1. сбор событий с камеры (нужен CAMERA_PASSWORD)
-CAMERA_HOST=192.168.1.3 CAMERA_PASSWORD=*** CAMERA_ID=CAM-103 .venv/bin/python ingest.py
-
-# 1б. либо демо без камеры (БД data/recognition.db, камеры CAM-103..CAM-107, история ~6 дней + новые события каждые 3-9 с)
-.venv/bin/python ingest.py --demo
-.venv/bin/python ingest.py --demo --seed-only    # только история и выход
+# 1. сбор событий: по дочернему процессу на каждую enabled-камеру из cameras.json
+.venv/bin/python ingest.py
+.venv/bin/python ingest.py --camera CAM-103     # одна камера (так же запускается каждый дочерний процесс)
 
 # 2. бэкенд + UI
 .venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
+
+Упавший дочерний процесс перезапускается через 5 с; Ctrl+C / SIGTERM останавливают ingest и все дочерние процессы. Пароль камеры в логи не пишется. БД и каталоги `data/` создаются ingest-ом при первой записи; тестовых данных в проекте нет — список событий заполняется только реальными камерами.
 
 UI: `http://<адрес-сервера>:8000/`.
 
@@ -47,21 +68,15 @@ UI: `http://<адрес-сервера>:8000/`.
 |---|---|---|
 | `RECOGNITION_DB_URL` | `sqlite:///data/recognition.db` | БД распознавания (ingest пишет, бэкенд читает) |
 | `DB_TABLE`, `COL_ID`, `COL_PLATE`, `COL_TIME`, `COL_CAMERA` | `events`, `id`, `plate`, `event_time`, `camera_id` | маппинг схемы |
-| `COL_PHOTO`, `COL_CONFIDENCE`, `COL_CAMERA_NAME` | `photo`, `confidence`, пусто | опциональные колонки |
+| `COL_PHOTO`, `COL_CONFIDENCE` | `photo`, пусто | опциональные колонки |
 | `PHOTO_DIR` | `data/photos` | каталог картинок (ingest пишет, бэкенд читает) |
 | `LOCAL_DB_PATH` | `data/local.db` | локальная БД бэкенда (сессия, журнал, исключения) |
 | `FUZZY_THRESHOLD` | `0.80` | порог нечёткого совпадения |
 | `HISTORY_LIMIT` | `1000` | максимум событий истории |
 | `POLL_INTERVAL_SECONDS` | `7` | период опроса новых событий (5..10) |
-| `CAMERA_NAMES` | — | JSON «id -> человекочитаемое имя» |
-| `CAMERA_HOST`, `CAMERA_USER`, `CAMERA_PASSWORD` | `192.168.1.3`, `admin`, пусто | доступ ingest к камере |
-| `CAMERA_ID` | `CAM-<последний октет CAMERA_HOST>` | идентификатор камеры в БД |
+| `CAMERAS_FILE` | `cameras.json` | путь к файлу камер |
 
 Ingest сам выставляет `ANPR_SAVE_PICTURES=1` и `ANPR_SAVE_DIR=$PHOTO_DIR` (если не заданы).
-
-## Несколько камер
-
-Один процесс `ingest.py` слушает одну камеру. Для нескольких — несколько процессов с разными `CAMERA_HOST`, `CAMERA_PASSWORD` и `CAMERA_ID` (одна и та же БД и `PHOTO_DIR`; SQLite в режиме WAL допускает параллельную запись нескольких процессов). Типы А/Б назначаются в UI при создании сессии.
 
 ## Развёртывание в локальной сети
 
@@ -83,17 +98,16 @@ User=plates
 WantedBy=multi-user.target
 ```
 
-`/etc/systemd/system/plates-ingest@.service` (экземпляр на камеру; для каждой — файл `/opt/plates/cameras/<имя>.env` с `CAMERA_HOST`, `CAMERA_PASSWORD`, `CAMERA_ID`):
+`/etc/systemd/system/plates-ingest.service` (один сервис на все камеры из `cameras.json`; супервизор сам запускает и перезапускает процессы камер):
 
 ```ini
 [Unit]
-Description=Svetofor ingest (%i)
+Description=Svetofor ingest
 After=network.target
 
 [Service]
 WorkingDirectory=/opt/plates
 EnvironmentFile=/opt/plates/.env
-EnvironmentFile=/opt/plates/cameras/%i.env
 ExecStart=/opt/plates/.venv/bin/python ingest.py
 Restart=always
 User=plates
@@ -104,8 +118,10 @@ WantedBy=multi-user.target
 
 ```bash
 sudo systemctl daemon-reload
-sudo systemctl enable --now plates-backend plates-ingest@cam103 plates-ingest@cam104
+sudo systemctl enable --now plates-backend plates-ingest
 ```
+
+Права на `cameras.json` лучше ограничить (`chmod 600`, владелец — `plates`). После изменения файла: `sudo systemctl restart plates-backend plates-ingest`.
 
 Откройте порт 8000 для нужной подсети (например `ufw allow from 192.168.1.0/24 to any port 8000`).
 
@@ -117,7 +133,7 @@ sudo systemctl enable --now plates-backend plates-ingest@cam103 plates-ingest@ca
 
 ## Ограничения
 
-- Реальной камеры при разработке не было: `anpr_listener.py` с настоящим потоком камеры и сохранение картинок через `ingest.py` проверены только юнит-тестами парсинга и демо-режимом (демо не создаёт фото).
+- Реальной камеры при разработке не было: `anpr_listener.py` с настоящим потоком камеры и сохранение картинок через `ingest.py` проверены только юнит-тестами парсинга и супервизора (с подставными процессами).
 - Авторизации в UI/API нет; предполагается закрытая локальная сеть. Оператор передаётся заголовком `X-Operator`.
 - `ingest.py` пишет только в SQLite; чужие БД (PostgreSQL/MySQL) подключаются бэкенду только на чтение (см. `docs/DB_MAPPING.md`).
 - Ingest не удаляет старые события и фото — очистку нужно настроить отдельно.

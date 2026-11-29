@@ -7,9 +7,16 @@
 Таблица `events`: id INTEGER PK, plate TEXT, event_time TEXT 'YYYY-MM-DD HH:MM:SS', camera_id TEXT,
 photo TEXT (имя файла в PHOTO_DIR, `<stamp>_0.jpg`; рядом могут лежать `_1.jpg`...), confidence REAL (0..1, NULL если нет),
 direction TEXT, raw_plate TEXT. Индексы: по event_time, по (camera_id, event_time).
-Колонки бэкенд берёт из env (маппинг): DB_TABLE, COL_ID, COL_PLATE, COL_TIME, COL_CAMERA, COL_PHOTO, COL_CONFIDENCE (опц.), COL_CAMERA_NAME (опц.).
+Колонки бэкенд берёт из env (маппинг): DB_TABLE, COL_ID, COL_PLATE, COL_TIME, COL_CAMERA, COL_PHOTO, COL_CONFIDENCE (опц.).
 Фото: bytes (BLOB) | http(s)-URL | путь файла относительно PHOTO_DIR (защита от path traversal).
 Время в запросах передаётся как строка 'YYYY-MM-DD HH:MM:SS' для sqlite, datetime для остальных диалектов.
+
+## Камеры (cameras.json, путь — env CAMERAS_FILE, образец — cameras.example.json в репозитории; сам файл в .gitignore)
+`{"cameras":[{"id","name","host","port"=80,"user"="admin","password","enabled"=true}]}`; обязательны id и host, id уникальны, name по умолчанию = id.
+Нет файла / пустой файл → камер нет (система стартует, в логе предупреждение). Ошибка в файле → бэкенд и ingest не стартуют с понятным сообщением.
+Файл читается при старте (перечитывать без перезапуска не нужно). Роли А/Б в конфиге не хранятся — назначаются в UI.
+Бэкенд показывает ТОЛЬКО камеры из конфига: события прочих `camera_id` не попадают в cameras, history, latest, blacklist, check, журнал, фото.
+Ingest: `python ingest.py` — супервизор, по дочернему процессу `ingest.py --camera <id>` на каждую enabled-камеру; `camera_id` в БД = id из конфига.
 
 ## Локальная БД бэкенда (SQLite, LOCAL_DB_PATH, stdlib sqlite3 или SQLAlchemy)
 session (одна активная), excluded(plate, excluded_at, camera_id, event_time, event_id),
@@ -23,10 +30,10 @@ MAX_LOOKBACK_MINUTES=28800 (20 дней, жёсткая константа), his
 Статусы: green|yellow|red. Исключённые (excluded) → green. Точное совпадение с чёрным списком → red. Грязный + нечёткое ≥ порога (Levenshtein.normalized_similarity) → yellow с candidates. Иначе green.
 
 ## API (JSON). Ошибки: {"detail": "..."}; 409 — нет активной сессии; 503 — БД недоступна; 422 — валидация.
-GET  /api/config → {poll_interval_seconds, max_lookback_minutes:28800, history_days_options:[1,2,3,5], history_days_default:2, fuzzy_threshold, history_limit, expiry_days:20}
+GET  /api/config → {poll_interval_seconds, max_lookback_minutes:28800, history_days_options:[1,2,3,5], history_days_default:2, fuzzy_threshold, history_limit, expiry_days:20, cameras_configured: число камер в cameras.json}
 GET  /api/health → {ok, db: true|false}
-GET  /api/cameras?days=30 → [{id, name, last_seen, events_count}]
-POST /api/session {cameras_a[], cameras_b[], lookback_minutes 1..28800, history_days 1..5} → {session_id, status:"active"}  (A,B не пустые и не пересекаются; заменяет прежнюю)
+GET  /api/cameras?days=30 → [{id, name, host, last_seen, events_count}] — только камеры из cameras.json (без пароля); last_seen/events_count — по событиям за days, нет событий → null / 0; конфиг пуст → []
+POST /api/session {cameras_a[], cameras_b[], lookback_minutes 1..28800, history_days 1..5} → {session_id, status:"active"}  (A,B не пустые, не пересекаются и состоят только из камер из cameras.json — иначе 422; заменяет прежнюю)
 GET  /api/session/current → конфиг + created_at + active (404 если нет)
 DELETE /api/session → {status:"stopped"}
 GET  /api/blacklist → [{plate, camera_id, event_time, photo_url, event_id, days_remaining}]  (дедуп по номеру — самое свежее; без исключённых; окно = min(lookback, 20 дней); days_remaining = 20 - (now-event_time).days)
