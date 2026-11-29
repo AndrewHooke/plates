@@ -1,7 +1,6 @@
 """Конфигурация из переменных окружения (+ простой загрузчик .env)."""
 from __future__ import annotations
 
-import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -63,24 +62,16 @@ class Settings:
     col_camera: str
     col_photo: str
     col_confidence: str
-    col_camera_name: str
     photo_dir: Path
     local_db_path: str
     fuzzy_threshold: float
     history_limit: int
     poll_interval_seconds: int
-    camera_names: dict
 
 
 def get_settings() -> Settings:
     """Читает env при каждом вызове (дёшево; удобно для тестов)."""
     e = os.environ.get
-    try:
-        names = json.loads(e("CAMERA_NAMES") or "{}")
-        if not isinstance(names, dict):
-            names = {}
-    except ValueError:
-        names = {}
     return Settings(
         db_url=e("RECOGNITION_DB_URL") or "sqlite:///data/recognition.db",
         table=e("DB_TABLE") or "events",
@@ -90,11 +81,9 @@ def get_settings() -> Settings:
         col_camera=e("COL_CAMERA") or "camera_id",
         col_photo=e("COL_PHOTO") or "photo",
         col_confidence=e("COL_CONFIDENCE") or "",
-        col_camera_name=e("COL_CAMERA_NAME") or "",
         photo_dir=Path(e("PHOTO_DIR") or "data/photos"),
         local_db_path=e("LOCAL_DB_PATH") or "data/local.db",
         fuzzy_threshold=_float("FUZZY_THRESHOLD", 0.80),
         history_limit=_int("HISTORY_LIMIT", 1000),
         poll_interval_seconds=min(10, max(5, _int("POLL_INTERVAL_SECONDS", 7))),
-        camera_names={str(k): str(v) for k, v in names.items()},
     )

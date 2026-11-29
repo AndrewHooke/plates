@@ -9,11 +9,12 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import local
+from . import cameras, local
 from .config import BASE_DIR
 from .db import DBUnavailable
 from .routers.api import router
 
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("svetofor")
 STATIC_DIR = BASE_DIR / "static"
 
@@ -27,6 +28,13 @@ def run_cleanup() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    cams = cameras.reload()  # CameraConfigError -> приложение не стартует, сообщение понятно
+    if cams:
+        log.info("cameras: %d камер в %s: %s", len(cams), cameras.cameras_path(),
+                 ", ".join(f"{c.id}{'' if c.enabled else ' (отключена)'}" for c in cams))
+    else:
+        log.warning("cameras: камеры не настроены — создайте %s по образцу cameras.example.json "
+                    "(список камер в интерфейсе будет пуст)", cameras.cameras_path())
     scheduler = BackgroundScheduler()
     try:
         local.init()

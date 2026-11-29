@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from datetime import datetime, timedelta
 
@@ -6,8 +7,8 @@ from fastapi.testclient import TestClient
 
 # нестандартный маппинг колонок — проверяем, что он реально используется
 ENV = {"DB_TABLE": "plate_events", "COL_ID": "pk", "COL_PLATE": "grz", "COL_TIME": "ts",
-       "COL_CAMERA": "cam", "COL_PHOTO": "pic", "COL_CONFIDENCE": "conf", "COL_CAMERA_NAME": "",
-       "FUZZY_THRESHOLD": "0.80", "HISTORY_LIMIT": "1000", "CAMERA_NAMES": '{"A1":"Зона А"}'}
+       "COL_CAMERA": "cam", "COL_PHOTO": "pic", "COL_CONFIDENCE": "conf",
+       "FUZZY_THRESHOLD": "0.80", "HISTORY_LIMIT": "1000"}
 
 
 def fmt(dt):
@@ -40,6 +41,10 @@ def rec(tmp_path, monkeypatch):
     monkeypatch.setenv("RECOGNITION_DB_URL", f"sqlite:///{tmp_path}/rec.db")
     monkeypatch.setenv("LOCAL_DB_PATH", str(tmp_path / "local.db"))
     monkeypatch.setenv("PHOTO_DIR", str(tmp_path / "photos"))
+    cams = [{"id": i, "name": "Зона А" if i == "A1" else i, "host": f"10.0.0.{n}", "password": "secret"}
+            for n, i in enumerate(["A1", "A2", "B1", "B2"], 1)]
+    (tmp_path / "cameras.json").write_text(json.dumps({"cameras": cams}), encoding="utf-8")
+    monkeypatch.setenv("CAMERAS_FILE", str(tmp_path / "cameras.json"))
     (tmp_path / "photos").mkdir()
     (tmp_path / "secret.txt").write_text("secret")
     return Rec(tmp_path / "rec.db")

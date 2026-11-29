@@ -149,9 +149,12 @@ def test_db_unavailable_503_and_startup(tmp_path, monkeypatch):
     from app.main import app
     monkeypatch.setenv("RECOGNITION_DB_URL", f"sqlite:///{tmp_path}/nope/missing.db")
     monkeypatch.setenv("LOCAL_DB_PATH", str(tmp_path / "l.db"))
+    (tmp_path / "cams.json").write_text('{"cameras":[{"id":"A","host":"h"},{"id":"B","host":"g"}]}')
+    monkeypatch.setenv("CAMERAS_FILE", str(tmp_path / "cams.json"))
     with TestClient(app) as c:
         assert c.get("/api/health").json() == {"ok": False, "db": False}
-        assert c.get("/api/cameras").status_code == 503
+        # БД ещё не создана ingest-ом: камеры из конфига без событий
+        assert [(x["id"], x["events_count"]) for x in c.get("/api/cameras").json()] == [("A", 0), ("B", 0)]
         assert not (tmp_path / "nope").exists()  # БД не создаётся
         c.post("/api/session", json={"cameras_a": ["A"], "cameras_b": ["B"], "lookback_minutes": 5})
         assert c.get("/api/blacklist").status_code == 503

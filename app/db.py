@@ -1,6 +1,7 @@
 """READ-ONLY доступ к БД распознавания. Колонки берутся из маппинга в env."""
 from __future__ import annotations
 
+import os
 import re
 import sqlite3
 from datetime import datetime, timedelta
@@ -11,6 +12,7 @@ from sqlalchemy.engine import Engine, make_url
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.pool import NullPool
 
+from . import cameras as cameras_cfg
 from .config import get_settings
 
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_$.]*$")
@@ -98,26 +100,36 @@ def ping() -> bool:
 
 
 def list_cameras(days: int) -> list[dict]:
-    s = get_settings()
-    t, cam, tm = _ident(s.table), _ident(s.col_camera), _ident(s.col_time)
-    name = f", MAX({_ident(s.col_camera_name)}) AS name" if s.col_camera_name else ", NULL AS name"
-    rows = _run(
-        f"SELECT {cam} AS id, MAX({tm}) AS last_seen, COUNT(*) AS cnt{name} FROM {t} "
-        f"WHERE {tm} >= :since AND {cam} IS NOT NULL GROUP BY {cam} ORDER BY {cam}",
-        {"since": _tparam(datetime.now() - timedelta(days=days))})
+    """Только камеры из cameras.json; last_seen/events_count — из БД событий за `days`."""
+    cams = cameras_cfg.configured()
+    if not cams:
+        return []
+    stats: dict[str, tuple] = {}
+    try:
+        s = get_settings()
+        t, cam, tm = _ident(s.table), _ident(s.col_camera), _ident(s.col_time)
+        rows = _run(
+            f"SELECT {cam} AS id, MAX({tm}) AS last_seen, COUNT(*) AS cnt FROM {t} "
+            f"WHERE {tm} >= :since AND {cam} IN :cams GROUP BY {cam}",
+            {"since": _tparam(datetime.now() - timedelta(days=days)), "cams": [c.id for c in cams]}, ["cams"])
+        stats = {str(r["id"]): (parse_time(r["last_seen"]), r["cnt"]) for r in rows}
+    except DBUnavailable:
+        # БД событий ещё не создана ingest-ом (чистая установка) — камеры без событий
+        if not (is_sqlite() and not os.path.exists(make_url(get_settings().db_url).database or "")):
+            raise
     out = []
-    for r in rows:
-        cid = str(r["id"])
-        ls = parse_time(r["last_seen"])
-        out.append({"id": cid, "name": r["name"] or s.camera_names.get(cid) or cid,
-                    "last_seen": ls.strftime("%Y-%m-%dT%H:%M:%S") if ls else None,
-                    "events_count": r["cnt"]})
+    for c in cams:
+        ls, cnt = stats.get(c.id, (None, 0))
+        out.append({**c.public(), "last_seen": ls.strftime("%Y-%m-%dT%H:%M:%S") if ls else None,
+                    "events_count": cnt})
     return out
 
 
 def fetch_events(cameras: list[str], since: datetime, *, strict: bool = False,
                  limit: int | None = None) -> list[dict]:
     """События камер с event_time > since (strict) или >= since, новые сверху."""
+    allowed = set(cameras_cfg.configured_ids())
+    cameras = [c for c in cameras if c in allowed]  # события камер вне cameras.json не показываем
     if not cameras:
         return []
     s = get_settings()

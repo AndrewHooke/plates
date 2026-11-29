@@ -8,6 +8,7 @@ from fastapi import APIRouter, Header, HTTPException, Query
 from fastapi.responses import RedirectResponse, Response
 from pydantic import BaseModel, Field, field_validator
 
+from .. import cameras as cameras_cfg
 from .. import db, local, photos, service
 from ..config import (EXPIRY_DAYS, HISTORY_DAYS_DEFAULT, HISTORY_DAYS_MAX, HISTORY_DAYS_OPTIONS,
                       MAX_LOOKBACK_MINUTES, get_settings)
@@ -23,7 +24,8 @@ def config():
     return {"poll_interval_seconds": s.poll_interval_seconds, "max_lookback_minutes": MAX_LOOKBACK_MINUTES,
             "history_days_options": HISTORY_DAYS_OPTIONS, "history_days_default": HISTORY_DAYS_DEFAULT,
             "fuzzy_threshold": s.fuzzy_threshold, "history_limit": s.history_limit,
-            "expiry_days": EXPIRY_DAYS}
+            "expiry_days": EXPIRY_DAYS,
+            "cameras_configured": len(cameras_cfg.configured())}
 
 
 @router.get("/health")
@@ -60,6 +62,10 @@ class SessionIn(BaseModel):
 def create_session(body: SessionIn):
     if set(body.cameras_a) & set(body.cameras_b):
         raise HTTPException(422, "Камеры А и Б не должны пересекаться")
+    known = set(cameras_cfg.configured_ids())
+    unknown = [c for c in body.cameras_a + body.cameras_b if c not in known]
+    if unknown:
+        raise HTTPException(422, "Неизвестные камеры (нет в cameras.json): " + ", ".join(unknown))
     sid = local.create_session(body.cameras_a, body.cameras_b, body.lookback_minutes, body.history_days)
     return {"session_id": sid, "status": "active"}
 
@@ -142,7 +148,11 @@ def latest(since: datetime):
 
 @router.get("/events")
 def journal(camera_id: Optional[str] = None):
-    return local.journal_list(camera_id, get_settings().history_limit)
+    known = set(cameras_cfg.configured_ids())
+    if camera_id and camera_id not in known:
+        return []
+    return [e for e in local.journal_list(camera_id, get_settings().history_limit)
+            if e["camera_id"] is None or e["camera_id"] in known]
 
 
 class ResolveIn(BaseModel):
@@ -189,6 +199,8 @@ def check(body: CheckIn):
 def _event_or_404(event_id: str) -> dict:
     ev = db.get_event(event_id)
     if ev is None:
+        raise HTTPException(404, "Событие не найдено")
+    if ev["camera_id"] not in cameras_cfg.configured_ids():
         raise HTTPException(404, "Событие не найдено")
     return ev
 

@@ -1,0 +1,22 @@
+{
+  "cameras": [
+    {
+      "id": "CAM-103",
+      "name": "Зона АЧС-1",
+      "host": "192.168.1.3",
+      "port": 80,
+      "user": "admin",
+      "password": "",
+      "enabled": true
+    },
+    {
+      "id": "CAM-104",
+      "name": "Въезд, ворота",
+      "host": "192.168.1.4",
+      "port": 80,
+      "user": "admin",
+      "password": "",
+      "enabled": true
+    }
+  ]
+}
