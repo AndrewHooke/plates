@@ -1,0 +1,141 @@
+"""READ-ONLY доступ к БД распознавания. Колонки берутся из маппинга в env."""
+from __future__ import annotations
+
+import re
+import sqlite3
+from datetime import datetime, timedelta
+from urllib.parse import quote
+
+from sqlalchemy import bindparam, create_engine, text
+from sqlalchemy.engine import Engine, make_url
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.pool import NullPool
+
+from .config import get_settings
+
+_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_$.]*$")
+_engines: dict[str, Engine] = {}
+
+
+class DBUnavailable(Exception):
+    """БД распознавания недоступна или неверно настроена (-> HTTP 503)."""
+
+
+def _engine(url: str) -> Engine:
+    eng = _engines.get(url)
+    if eng is None:
+        u = make_url(url)
+        if u.get_backend_name() == "sqlite":
+            path = u.database or ""
+            uri = f"file:{quote(path)}?mode=ro"
+
+            def creator():
+                conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
+                conn.execute("PRAGMA query_only=ON")
+                return conn
+
+            eng = create_engine("sqlite://", creator=creator, poolclass=NullPool)
+        else:
+            eng = create_engine(url, pool_pre_ping=True)
+        _engines[url] = eng
+    return eng
+
+
+def is_sqlite() -> bool:
+    return make_url(get_settings().db_url).get_backend_name() == "sqlite"
+
+
+def _ident(name: str) -> str:
+    if not _IDENT.match(name):
+        raise DBUnavailable(f"Недопустимое имя в маппинге колонок: {name!r}")
+    return name
+
+
+def _tparam(dt: datetime):
+    return dt.strftime("%Y-%m-%d %H:%M:%S") if is_sqlite() else dt
+
+
+def parse_time(v) -> datetime | None:
+    if v is None:
+        return None
+    if isinstance(v, datetime):
+        return v.replace(tzinfo=None)
+    try:
+        return datetime.fromisoformat(str(v).replace("Z", "")).replace(tzinfo=None)
+    except ValueError:
+        return None
+
+
+def _run(sql, params: dict, expanding: list[str] | None = None):
+    s = get_settings()
+    stmt = text(sql)
+    if expanding:
+        stmt = stmt.bindparams(*[bindparam(n, expanding=True) for n in expanding])
+    try:
+        with _engine(s.db_url).connect() as conn:
+            return conn.execute(stmt, params).mappings().all()
+    except (SQLAlchemyError, sqlite3.Error, OSError) as exc:
+        raise DBUnavailable(f"БД распознавания недоступна: {exc.__class__.__name__}") from exc
+
+
+def _select_cols() -> str:
+    s = get_settings()
+    conf = f", {_ident(s.col_confidence)} AS confidence" if s.col_confidence else ", NULL AS confidence"
+    return (f"{_ident(s.col_id)} AS id, {_ident(s.col_plate)} AS plate, {_ident(s.col_time)} AS event_time, "
+            f"{_ident(s.col_camera)} AS camera_id, {_ident(s.col_photo)} AS photo{conf}")
+
+
+def _row(r) -> dict:
+    return {"id": r["id"], "plate": r["plate"] or "", "event_time": parse_time(r["event_time"]),
+            "camera_id": None if r["camera_id"] is None else str(r["camera_id"]),
+            "photo": r["photo"], "confidence": r["confidence"]}
+
+
+def ping() -> bool:
+    s = get_settings()
+    _run(f"SELECT {_ident(s.col_id)} FROM {_ident(s.table)} LIMIT 1", {})
+    return True
+
+
+def list_cameras(days: int) -> list[dict]:
+    s = get_settings()
+    t, cam, tm = _ident(s.table), _ident(s.col_camera), _ident(s.col_time)
+    name = f", MAX({_ident(s.col_camera_name)}) AS name" if s.col_camera_name else ", NULL AS name"
+    rows = _run(
+        f"SELECT {cam} AS id, MAX({tm}) AS last_seen, COUNT(*) AS cnt{name} FROM {t} "
+        f"WHERE {tm} >= :since AND {cam} IS NOT NULL GROUP BY {cam} ORDER BY {cam}",
+        {"since": _tparam(datetime.now() - timedelta(days=days))})
+    out = []
+    for r in rows:
+        cid = str(r["id"])
+        ls = parse_time(r["last_seen"])
+        out.append({"id": cid, "name": r["name"] or s.camera_names.get(cid) or cid,
+                    "last_seen": ls.strftime("%Y-%m-%dT%H:%M:%S") if ls else None,
+                    "events_count": r["cnt"]})
+    return out
+
+
+def fetch_events(cameras: list[str], since: datetime, *, strict: bool = False,
+                 limit: int | None = None) -> list[dict]:
+    """События камер с event_time > since (strict) или >= since, новые сверху."""
+    if not cameras:
+        return []
+    s = get_settings()
+    t, cam, tm = _ident(s.table), _ident(s.col_camera), _ident(s.col_time)
+    op = ">" if strict else ">="
+    sql = (f"SELECT {_select_cols()} FROM {t} WHERE {cam} IN :cams AND {tm} {op} :since "
+           f"ORDER BY {tm} DESC, {_ident(s.col_id)} DESC")
+    params = {"cams": list(cameras), "since": _tparam(since)}
+    if limit:
+        sql += " LIMIT :lim"
+        params["lim"] = int(limit)
+    return [_row(r) for r in _run(sql, params, ["cams"])]
+
+
+def get_event(event_id) -> dict | None:
+    s = get_settings()
+    if isinstance(event_id, str) and event_id.lstrip("-").isdigit():
+        event_id = int(event_id)
+    rows = _run(f"SELECT {_select_cols()} FROM {_ident(s.table)} WHERE {_ident(s.col_id)} = :id",
+                {"id": event_id})
+    return _row(rows[0]) if rows else None
