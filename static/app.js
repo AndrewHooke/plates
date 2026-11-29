@@ -1,0 +1,617 @@
+/* Светофор — фронтенд (vanilla JS, без сборки и внешних зависимостей) */
+(function () {
+'use strict';
+
+/* ================= утилиты ================= */
+const $ = (s, r) => (r || document).querySelector(s);
+const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
+const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ESC[c]);
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } },
+};
+const pad = n => String(n).padStart(2, '0');
+const isoLocal = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+
+function plural(n, a, b, c) {
+  n = Math.abs(n) % 100;
+  const n1 = n % 10;
+  if (n > 10 && n < 20) return c;
+  if (n1 > 1 && n1 < 5) return b;
+  if (n1 === 1) return a;
+  return c;
+}
+const pDays = n => `${n} ${plural(n, 'день', 'дня', 'дней')}`;
+
+function parseT(s) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/.exec(String(s || ''));
+  return m ? { date: `${m[1]}-${m[2]}-${m[3]}`, dm: `${m[3]}.${m[2]}`, t: `${m[4]}:${m[5]}` } : null;
+}
+function fmtTime(s) {
+  const p = parseT(s);
+  if (!p) return s ? String(s) : '—';
+  return p.date === isoLocal(new Date()).slice(0, 10) ? p.t : `${p.dm} ${p.t}`;
+}
+
+/* ================= состояние ================= */
+const STOPS = [1, 60, 360, 1440, 4320, 10080, 28800];
+const PRESETS = [
+  { label: '1 мин', m: 1 }, { label: '1 ч', m: 60 }, { label: '6 ч', m: 360 }, { label: '1 д', m: 1440 },
+  { label: '3 дн', m: 4320 }, { label: '7 дн', m: 10080 }, { label: '20 дн', m: 28800 },
+];
+const S = {
+  view: 'setup', tab: 'b',
+  config: { poll_interval_seconds: 7, max_lookback_minutes: 28800, history_days_options: [1, 2, 3, 5], history_days_default: 2, expiry_days: 20 },
+  cameras: [], camsLoaded: false, roles: {},
+  rangeP: 815, loadDays: 2,
+  session: null, launching: false,
+  events: new Map(), since: null, historyLoaded: false, loadingHistory: false,
+  collapsed: {}, photoOpen: {}, busy: {}, flash: new Set(),
+  bl: [], excluded: [], blLoaded: false, blFlash: new Set(), filter: '',
+  banner: null,
+};
+let gen = 0;            // «поколение» сессии: отбрасываем устаревшие ответы
+let pollTimer = null, polling = false, bannerTimer = null;
+
+/* ================= сеть ================= */
+class ApiError extends Error {
+  constructor(msg, o) { super(msg); this.status = (o && o.status) || 0; this.network = !!(o && o.network); }
+}
+async function api(method, path, body) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 15000);
+  let res, txt = '';
+  try {
+    res = await fetch(path, {
+      method, cache: 'no-store', signal: ctrl.signal,
+      headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    txt = await res.text();
+  } catch (e) {
+    throw new ApiError(e && e.name === 'AbortError' ? 'Сервер не ответил за 15 секунд (таймаут)' : 'Нет соединения с сервером', { network: true });
+  } finally { clearTimeout(timer); }
+  let data = null;
+  if (txt) { try { data = JSON.parse(txt); } catch (e) { data = null; } }
+  if (!res.ok) {
+    let d = data && data.detail;
+    if (Array.isArray(d)) d = d.map(x => x && x.msg ? x.msg : String(x)).join('; ');
+    if (res.status === 503) d = 'База данных недоступна (503)' + (d ? ': ' + d : '');
+    throw new ApiError(d || `Ошибка сервера (${res.status})`, { status: res.status });
+  }
+  return data;
+}
+
+/* ---- полоса ошибок ---- */
+const errors = {};
+const errBar = $('#errbar');
+function renderErr() {
+  const keys = Object.keys(errors);
+  errBar.hidden = !keys.length;
+  if (keys.length) $('#errtext').textContent = errors[keys[0]].msg + (keys.length > 1 ? ` (и ещё ошибок: ${keys.length - 1})` : '');
+}
+function setErr(key, e, retry) {
+  errors[key] = { msg: e && e.message ? e.message : String(e), retry };
+  renderErr();
+  if (key === 'action') { const g = errors[key]; setTimeout(() => { if (errors.action === g) clrErr('action'); }, 15000); }
+}
+function clrErr(key) { if (errors[key]) { delete errors[key]; renderErr(); } }
+$('#errclose').addEventListener('click', () => { Object.keys(errors).forEach(k => delete errors[k]); renderErr(); });
+$('#errretry').addEventListener('click', async () => {
+  const rs = Object.values(errors).map(x => x.retry).filter(Boolean);
+  $('#errtext').textContent = 'Повторная попытка…';
+  await Promise.all(rs.map(f => Promise.resolve().then(f).catch(() => {})));
+  renderErr();
+});
+
+/* ================= тема / сайдбар / часы ================= */
+const root = document.documentElement;
+function applyTheme(t) {
+  root.dataset.theme = t;
+  $$('.js-theme-icon').forEach(i => { i.className = 'ti ' + (t === 'dark' ? 'ti-sun' : 'ti-moon') + ' js-theme-icon'; });
+  $('.js-theme-label').textContent = t === 'dark' ? 'Светлая тема' : 'Тёмная тема';
+}
+function applySidebar(v) {
+  root.dataset.sidebar = v;
+  $('.js-collapse-icon').className = 'ti ' + (v === 'expanded' ? 'ti-layout-sidebar-left-collapse' : 'ti-layout-sidebar-left-expand') + ' js-collapse-icon';
+}
+$$('.js-theme').forEach(b => b.addEventListener('click', () => {
+  const t = root.dataset.theme === 'dark' ? 'light' : 'dark';
+  applyTheme(t); store.set('stf-theme', t);
+}));
+$('.js-collapse').addEventListener('click', () => {
+  const v = root.dataset.sidebar === 'expanded' ? 'collapsed' : 'expanded';
+  applySidebar(v); store.set('stf-sidebar', v);
+});
+function tick() { const d = new Date(); $('#clock').textContent = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; }
+
+/* ================= настройка: ползунок и пресеты ================= */
+const slider = $('#range-slider');
+const fromP = p => Math.max(1, Math.round(Math.exp(Math.log(28800) * p / 1000)));
+const pFromMin = m => Math.round(1000 * Math.log(m) / Math.log(28800));
+function minutes() {
+  const raw = fromP(S.rangeP);
+  for (const p of STOPS) if (Math.abs(raw - p) / p < 0.04) return p;
+  return raw;
+}
+function fmtRange(min) {
+  const d = Math.floor(min / 1440), h = Math.floor((min % 1440) / 60), m = min % 60;
+  if (d > 0) return `${pDays(d)} ${h} ${plural(h, 'час', 'часа', 'часов')}`;
+  if (h > 0) return `${h} ${plural(h, 'час', 'часа', 'часов')} ${m} ${plural(m, 'минута', 'минуты', 'минут')}`;
+  return `${m} ${plural(m, 'минута', 'минуты', 'минут')}`;
+}
+function fmtShort(min) {
+  const d = Math.floor(min / 1440), h = Math.floor((min % 1440) / 60), m = min % 60;
+  if (d > 0) return pDays(d);
+  if (h > 0) return `${h} ${plural(h, 'час', 'часа', 'часов')}`;
+  return `${m} ${plural(m, 'минута', 'минуты', 'минут')}`;
+}
+const roleIds = r => allCamIds().filter(id => (S.roles[id] || 'pool') === r);
+function allCamIds() {
+  const ids = S.cameras.map(c => c.id);
+  Object.keys(S.roles).forEach(id => { if (!ids.includes(id)) ids.push(id); });
+  return ids;
+}
+function camName(id) {
+  const c = S.cameras.find(c => c.id === id);
+  return c && c.name && c.name !== id ? c.name : '';
+}
+
+function camItem(id, kind) {
+  const nm = camName(id);
+  const head = `<div class="cam" data-id="${esc(id)}"><div class="cam-txt"><span class="cam-id">${esc(id)}</span>` +
+    (nm ? `<span class="cam-name" title="${esc(nm)}">${esc(nm)}</span>` : '') + '</div>';
+  if (kind === 'pool') {
+    return head + `<div class="cam-btns"><button class="rbtn a" data-act="assign" data-role="A" data-id="${esc(id)}" title="Назначить роль А" aria-label="Роль А">А</button>` +
+      `<button class="rbtn b" data-act="assign" data-role="B" data-id="${esc(id)}" title="Назначить роль Б" aria-label="Роль Б">Б</button></div></div>`;
+  }
+  return head + `<button class="retbtn" data-act="ret" data-id="${esc(id)}" title="Вернуть в пул" aria-label="Убрать"><i class="ti ti-x"></i></button></div>`;
+}
+function renderCams() {
+  const pool = roleIds('pool'), a = roleIds('A'), b = roleIds('B');
+  let ph;
+  if (!S.camsLoaded && !pool.length) ph = '<div class="col-empty pool">Загрузка камер…</div>';
+  else if (!pool.length) ph = `<div class="col-empty pool">${allCamIds().length ? 'Все камеры назначены' : 'Камеры в базе не найдены'}</div>`;
+  else ph = pool.map(id => camItem(id, 'pool')).join('');
+  $('#cams-pool').innerHTML = ph;
+  $('#cams-a').innerHTML = a.length ? a.map(id => camItem(id, 'role')).join('') : '<div class="col-empty">Нет камер</div>';
+  $('#cams-b').innerHTML = b.length ? b.map(id => camItem(id, 'role')).join('') : '<div class="col-empty">Нет камер</div>';
+  $('#avail-count').textContent = `${pool.length} ${plural(pool.length, 'камера', 'камеры', 'камер')}`;
+  renderSummary();
+}
+function loadLabel() { return pDays(S.loadDays); }
+function renderSummary() {
+  const a = roleIds('A').length, b = roleIds('B').length;
+  $('#summary').textContent = `${a} ${plural(a, 'камера', 'камеры', 'камер')} А · ${b} ${plural(b, 'камера', 'камеры', 'камер')} Б · окно ${fmtShort(minutes())} · история ${loadLabel()}`;
+  $('#launch-btn').classList.toggle('disabled', a < 1 || b < 1 || S.launching);
+  $('#note-load').textContent = loadLabel();
+}
+function renderRange() {
+  const min = minutes();
+  $('#range-label').textContent = fmtRange(min);
+  const pct = (S.rangeP / 10).toFixed(1);
+  slider.style.background = `linear-gradient(90deg, var(--accent-red) 0%, var(--accent-red) ${pct}%, var(--bg-surface) ${pct}%, var(--bg-surface) 100%)`;
+  $$('#range-presets .chip').forEach(c => c.classList.toggle('on', Math.abs(pFromMin(+c.dataset.m) - S.rangeP) <= 4));
+  renderSummary();
+}
+function setRangeP(p, syncSlider) {
+  S.rangeP = Math.min(1000, Math.max(0, p));
+  if (syncSlider) slider.value = String(S.rangeP);
+  renderRange();
+}
+function renderLoad() {
+  $('#load-label').textContent = loadLabel();
+  $$('#load-presets .chip').forEach(c => c.classList.toggle('on', +c.dataset.d === S.loadDays));
+  renderSummary();
+}
+function buildChips() {
+  $('#range-presets').innerHTML = PRESETS.map(p => `<button class="chip" data-m="${p.m}">${esc(p.label)}</button>`).join('');
+  const opts = (S.config.history_days_options && S.config.history_days_options.length ? S.config.history_days_options : [1, 2, 3, 5]);
+  $('#load-presets').innerHTML = opts.map(d => `<button class="chip g" data-d="${+d}">${pDays(+d)}</button>`).join('');
+}
+
+slider.addEventListener('input', () => setRangeP(Number(slider.value), false));
+$('#range-presets').addEventListener('click', e => {
+  const c = e.target.closest('.chip'); if (c) setRangeP(pFromMin(+c.dataset.m), true);
+});
+$('#range-dec').addEventListener('click', () => {
+  const cur = minutes(), lower = STOPS.filter(x => x < cur);
+  setRangeP(pFromMin(lower.length ? lower[lower.length - 1] : STOPS[0]), true);
+});
+$('#range-inc').addEventListener('click', () => {
+  const cur = minutes(), higher = STOPS.filter(x => x > cur);
+  setRangeP(pFromMin(higher.length ? higher[0] : 28800), true);
+});
+$('#load-presets').addEventListener('click', e => {
+  const c = e.target.closest('.chip'); if (!c) return;
+  S.loadDays = +c.dataset.d; renderLoad();
+});
+$('#v-setup').addEventListener('click', e => {
+  const b = e.target.closest('[data-act]'); if (!b) return;
+  const id = b.dataset.id;
+  if (b.dataset.act === 'assign') S.roles[id] = b.dataset.role;
+  else if (b.dataset.act === 'ret') S.roles[id] = 'pool';
+  else return;
+  renderCams();
+});
+
+/* ================= навигация / шапка ================= */
+function renderChrome() {
+  const on = !!S.session;
+  $$('.js-pill').forEach(p => p.classList.toggle('on', on));
+  $$('.js-pill-dot').forEach(d => d.classList.toggle('on', on));
+  $$('.js-pill-text').forEach(t => { t.textContent = on ? 'Сессия активна' : 'Не настроена'; });
+  const g = $('#tl-green');
+  g.setAttribute('fill', on ? '#22c55e' : 'var(--unlit)');
+  g.style.animation = on ? 'stfPulse 1.7s ease-in-out infinite' : '';
+  $('#stop-btn').hidden = !on;
+  const m = S.view === 'monitor';
+  $$('.nav-btn').forEach(b => {
+    const k = b.dataset.nav;
+    b.classList.toggle('on', (k === 'setup' && S.view === 'setup') || (k === 'monitor' && m && S.tab === 'b') || (k === 'blacklist' && m && S.tab === 'a'));
+  });
+  $('#view-title').textContent = S.view === 'setup' ? 'Конфигурация сессии' : (S.tab === 'b' ? 'Мониторинг · Камеры Б' : 'Мониторинг · Чёрный список');
+  $('#v-setup').hidden = S.view !== 'setup';
+  $('#v-monitor').hidden = !m;
+  $$('.tab').forEach(t => t.classList.toggle('on', t.dataset.tab === S.tab));
+  $('#nosession').hidden = on;
+  $('#tab-b').hidden = !(on && S.tab === 'b');
+  $('#tab-a').hidden = !(on && S.tab === 'a');
+}
+function go(view, tab) {
+  if (tab) S.tab = tab;
+  if (S.view !== view) { S.view = view; $('#main').scrollTop = 0; }
+  renderChrome();
+  if (view === 'setup' && !S.session) loadCameras(true);
+  if (view === 'monitor' && S.session) { renderCamsB(); renderBlacklist(); }
+}
+document.addEventListener('click', e => {
+  const n = e.target.closest('[data-nav]');
+  if (n) { const k = n.dataset.nav; if (k === 'setup') go('setup'); else if (k === 'monitor') go('monitor', 'b'); else go('monitor', 'a'); return; }
+  const t = e.target.closest('.tab');
+  if (t) go('monitor', t.dataset.tab);
+});
+
+/* ================= загрузка данных настройки ================= */
+async function loadCameras(silent) {
+  try {
+    const list = await api('GET', '/api/cameras?days=30');
+    clrErr('cameras');
+    S.cameras = Array.isArray(list) ? list : [];
+    S.camsLoaded = true;
+  } catch (e) {
+    if (!silent || !S.camsLoaded) setErr('cameras', e, () => loadCameras(false));
+  }
+  renderCams();
+  renderCamsB();
+}
+
+async function launch() {
+  const a = roleIds('A'), b = roleIds('B');
+  if (S.launching || a.length < 1 || b.length < 1) return;
+  S.launching = true; $('#launch-btn').classList.add('busy'); renderSummary();
+  const body = { cameras_a: a, cameras_b: b, lookback_minutes: minutes(), history_days: S.loadDays };
+  try {
+    const r = await api('POST', '/api/session', body);
+    clrErr('action');
+    S.session = Object.assign({ session_id: r && r.session_id, active: true, created_at: isoLocal(new Date()) }, body);
+    startMonitor();
+    go('monitor', 'b');
+  } catch (e) {
+    setErr('action', e, launch);
+  } finally {
+    S.launching = false; $('#launch-btn').classList.remove('busy'); renderSummary();
+  }
+}
+$('#launch-btn').addEventListener('click', launch);
+
+async function stopSession() {
+  try {
+    await api('DELETE', '/api/session');
+    clrErr('action');
+    sessionEnded();
+    go('setup');
+  } catch (e) { setErr('action', e, stopSession); }
+}
+$('#stop-btn').addEventListener('click', stopSession);
+
+function sessionEnded() {
+  stopMonitor();
+  S.session = null;
+  Object.keys(errors).forEach(k => { if (k !== 'cameras') delete errors[k]; });
+  renderErr();
+  renderChrome();
+  renderCams();
+}
+/* 409 от сервера = сессия уже остановлена */
+function sessionLost(e) {
+  if (e && e.status === 409 && S.session) { sessionEnded(); go('setup'); return true; }
+  return false;
+}
+
+/* восстановить настройку из конфигурации сессии */
+function applySessionToSetup(s) {
+  S.roles = {};
+  (s.cameras_a || []).forEach(id => { S.roles[id] = 'A'; });
+  (s.cameras_b || []).forEach(id => { S.roles[id] = 'B'; });
+  if (s.lookback_minutes) { S.rangeP = pFromMin(Math.min(28800, Math.max(1, s.lookback_minutes))); slider.value = String(S.rangeP); }
+  if (s.history_days) S.loadDays = s.history_days;
+  renderRange(); renderLoad(); renderCams();
+}
+
+/* ================= мониторинг: камеры Б ================= */
+const STATUS = {
+  green: { label: 'Зелёный' }, yellow: { label: 'Жёлтый' }, red: { label: 'Красный' },
+};
+function setHTML(el, html) { if (el._h !== html) { el._h = html; el.innerHTML = html; } }
+
+function pct(x) { return Math.round((Number(x) || 0) * 100); }
+function candList(m) {
+  if (!m) return [];
+  if (m.candidates && m.candidates.length) return m.candidates;
+  if (m.matched_plate) return [{ plate: m.matched_plate, camera_id: m.matched_camera, time: m.matched_time, similarity: m.similarity, event_id: m.event_id }];
+  return [];
+}
+function evDetail(ev) {
+  const m = ev.match;
+  if (!m) return '';
+  if (ev.status === 'red' && !ev.resolved) {
+    return m.matched_camera ? `Совпадение ${m.matched_camera} · ${fmtTime(m.matched_time)}` : 'Совпадение в чёрном списке';
+  }
+  const c = candList(m);
+  if (!c.length) return '';
+  return 'Похоже ' + c.slice(0, 3).map(x => `${x.plate} · совпадение ${pct(x.similarity)}%`).join('; ');
+}
+const photoUrl = id => `/api/photo/${encodeURIComponent(id)}/image`;
+function phBox(src, icon, label) {
+  const inner = src
+    ? `<img src="${esc(src)}" alt="${esc(label)}" loading="lazy" data-icon="${icon}" data-label="${esc(label)}">`
+    : `<i class="ti ti-${icon}"></i><span>${esc(label)}</span>`;
+  return `<div class="ph">${inner}</div>`;
+}
+/* если картинка не загрузилась — плейсхолдер как в макете */
+document.addEventListener('error', e => {
+  const img = e.target;
+  if (img && img.tagName === 'IMG' && img.dataset.icon && img.parentElement && img.parentElement.classList.contains('ph')) {
+    img.parentElement.innerHTML = `<i class="ti ti-${esc(img.dataset.icon)}"></i><span>${esc(img.dataset.label)}</span>`;
+  }
+}, true);
+
+function evHTML(ev) {
+  const st = STATUS[ev.status] ? ev.status : 'green';
+  const detail = evDetail(ev);
+  const showDetail = !!detail && (st === 'red' || ev.resolved || st === 'yellow');
+  const showActions = st === 'yellow' && !ev.resolved;
+  const open = !!S.photoOpen[ev.id] && showActions;
+  const busy = S.busy[ev.id] ? ' disabled' : '';
+  const id = esc(ev.id);
+  let h = `<div class="ev${S.flash.has(ev.id) ? ' flash' : ''}" data-ev="${id}"><div class="evmain">` +
+    `<span class="plate">${esc(ev.plate)}</span><span class="evtime">${esc(fmtTime(ev.time))}</span>` +
+    `<span class="stat-pill ${st}">${STATUS[st].label}</span></div>`;
+  if (showDetail) h += `<div class="evdetail"><i class="ti ti-info-circle"></i>${esc(detail)}</div>`;
+  if (showActions) {
+    h += `<div class="evacts"><button class="abtn" data-act="photo" data-ev="${id}" title="Показать фото"><i class="ti ti-photo"></i>${open ? 'Скрыть фото' : 'Показать фото'}</button>` +
+      `<button class="abtn g" data-act="resolve" data-v="green" data-ev="${id}" title="Чисто"${busy}><i class="ti ti-check"></i>Чисто → Зелёный</button>` +
+      `<button class="abtn r" data-act="resolve" data-v="red" data-ev="${id}" title="Опасно"${busy}><i class="ti ti-x"></i>Опасно → Красный</button></div>`;
+  }
+  if (open) {
+    const c = candList(ev.match)[0];
+    const dbId = c && c.event_id != null ? c.event_id : (ev.match && ev.match.event_id != null ? ev.match.event_id : null);
+    h += '<div class="photos">' +
+      phBox(ev.source_event_id != null ? photoUrl(ev.source_event_id) : null, 'camera', 'фото с ворот') +
+      phBox(dbId != null ? photoUrl(dbId) : null, 'database', 'фото из БД') +
+      `<div class="phinfo"><span class="cap">Сопоставление</span><span>${esc(detail)}</span></div></div>`;
+  }
+  if (ev.resolved) h += '<div class="resolved"><i class="ti ti-circle-check-filled"></i>Проверено вручную</div>';
+  return h + '</div>';
+}
+
+function sortedEvents() {
+  return Array.from(S.events.values()).sort((a, b) => (a.time < b.time ? 1 : a.time > b.time ? -1 : b.id - a.id));
+}
+function renderCamsB() {
+  const box = $('#cams-b-list');
+  if (!S.session) { setHTML(box, ''); return; }
+  if (S.loadingHistory && !S.historyLoaded) {
+    setHTML(box, '<div class="loading"><i class="ti ti-loader-2"></i>Загрузка истории…</div>'); return;
+  }
+  const evs = sortedEvents();
+  const html = S.session.cameras_b.map(id => {
+    const list = evs.filter(e => e.camera_id === id);
+    const cnt = { green: 0, yellow: 0, red: 0 };
+    list.forEach(e => { cnt[STATUS[e.status] ? e.status : 'green']++; });
+    const collapsed = !!S.collapsed[id];
+    const nm = camName(id);
+    return `<div class="camcard${collapsed ? ' collapsed' : ''}" data-cam="${esc(id)}">` +
+      `<button class="camhead" data-act="toggle" data-cam="${esc(id)}" title="Развернуть"><i class="ti ti-device-cctv"></i>` +
+      `<div class="ct"><span class="cid">${esc(id)}</span>${nm ? `<span class="cnm">${esc(nm)}</span>` : ''}</div>` +
+      `<div class="cnts"><span class="cnt g">${cnt.green}</span>` +
+      (cnt.yellow ? `<span class="cnt y">${cnt.yellow}</span>` : '') + (cnt.red ? `<span class="cnt r">${cnt.red}</span>` : '') + '</div>' +
+      `<i class="ti ti-chevron-${collapsed ? 'down' : 'up'} chev"></i></button>` +
+      '<div class="cambody"><div>' +
+      '<div class="evhead"><span>Номер</span><span>Время</span><span>Результат</span></div>' +
+      (list.length ? list.map(evHTML).join('') : '<div class="ev-empty">Событий пока нет</div>') +
+      '</div></div></div>';
+  }).join('');
+  setHTML(box, html);
+}
+
+$('#cams-b-list').addEventListener('click', e => {
+  const b = e.target.closest('[data-act]'); if (!b) return;
+  const act = b.dataset.act;
+  if (act === 'toggle') {
+    const id = b.dataset.cam;
+    S.collapsed[id] = !S.collapsed[id];
+    const card = b.closest('.camcard');
+    card.classList.toggle('collapsed', S.collapsed[id]);
+    const ch = $('.chev', b); if (ch) ch.className = `ti ti-chevron-${S.collapsed[id] ? 'down' : 'up'} chev`;
+    $('#cams-b-list')._h = null;
+  } else if (act === 'photo') {
+    const id = Number(b.dataset.ev);
+    S.photoOpen[id] = !S.photoOpen[id];
+    renderCamsB();
+  } else if (act === 'resolve') {
+    resolveEvent(Number(b.dataset.ev), b.dataset.v);
+  }
+});
+
+async function resolveEvent(id, verdict) {
+  if (S.busy[id]) return;
+  const g = gen;
+  S.busy[id] = true; renderCamsB();
+  try {
+    const r = await api('PATCH', `/api/events/${id}/resolve`, { verdict });
+    if (g !== gen) return;
+    clrErr('action');
+    const old = S.events.get(id) || {};
+    S.events.set(id, Object.assign({}, old, r || {}, { id, status: (r && r.status) || verdict, resolved: true }));
+    S.photoOpen[id] = false;
+  } catch (e) {
+    if (g !== gen) return;
+    if (!sessionLost(e)) setErr('action', e, () => resolveEvent(id, verdict));
+  } finally {
+    delete S.busy[id];
+    if (g === gen) renderCamsB();
+  }
+}
+
+/* ---- баннер ---- */
+function showBanner(b) {
+  S.banner = b;
+  renderBanner();
+  clearTimeout(bannerTimer);
+  bannerTimer = setTimeout(dismissBanner, 8000);
+}
+function dismissBanner() { clearTimeout(bannerTimer); S.banner = null; renderBanner(); }
+function renderBanner() {
+  const b = S.banner, box = $('#banner-box');
+  if (!b) { setHTML(box, ''); return; }
+  const h = `<div class="banner ${esc(b.status)}"><span class="bdot"></span><span class="blabel">${esc(b.label)}</span>` +
+    (b.showPlate ? `<span class="bplate">${esc(b.plate)}</span>` : '') +
+    `<span class="btext">${esc(b.text)}${b.detail ? `<span> (${esc(b.detail)})</span>` : ''}</span>` +
+    '<button class="bx" data-act="dismiss" title="Закрыть" aria-label="Закрыть"><i class="ti ti-x"></i></button></div>';
+  if (box._h !== h) { setHTML(box, h); }
+}
+$('#banner-box').addEventListener('click', e => { if (e.target.closest('[data-act="dismiss"]')) dismissBanner(); });
+
+/* ---- ручная проверка ---- */
+const checkInput = $('#check-input');
+const normPlate = s => String(s || '').replace(/\s+/g, '').toUpperCase();
+async function runCheck() {
+  const plate = normPlate(checkInput.value);
+  if (!plate) { checkInput.focus(); return; }
+  const btn = $('#check-btn');
+  if (btn.disabled) return;
+  btn.disabled = true;
+  try {
+    const r = await api('POST', '/api/check', { plate });
+    clrErr('action');
+    const p = (r && r.plate) || plate;
+    if (r.status === 'red') {
+      showBanner({ status: 'red', label: 'Красный', plate: p, text: 'Совпадение в чёрном списке',
+        detail: [r.matched_camera, r.matched_time ? fmtTime(r.matched_time) : ''].filter(Boolean).join(' · '), showPlate: true });
+    } else if (r.status === 'yellow') {
+      const c = (r.candidates || []).slice(0, 3).map(x => `${x.plate} · ${pct(x.similarity)}%`).join('; ');
+      showBanner({ status: 'yellow', label: 'Жёлтый', plate: p, text: 'Грязный номер — требуется фото-проверка', detail: c ? 'Похоже ' + c : '', showPlate: false });
+    } else {
+      showBanner({ status: 'green', label: 'Зелёный', plate: p, text: 'Проезд разрешён', detail: '', showPlate: true });
+    }
+  } catch (e) {
+    if (!sessionLost(e)) setErr('action', e, runCheck);
+  } finally { btn.disabled = false; }
+}
+$('#check-btn').addEventListener('click', runCheck);
+checkInput.addEventListener('keydown', e => { if (e.key === 'Enter') runCheck(); });
+
+/* ---- события и polling ---- */
+function mergeEvents(list, notify) {
+  if (!Array.isArray(list)) return;
+  const newRed = [];
+  for (const ev of list) {
+    if (!ev || ev.id == null) continue;
+    const old = S.events.get(ev.id);
+    S.events.set(ev.id, old ? Object.assign({}, old, ev) : ev);
+    if (ev.time && (!S.since || ev.time > S.since)) S.since = ev.time;
+    if (!old && notify && ev.status === 'red' && !ev.manual) newRed.push(ev);
+  }
+  if (newRed.length) {
+    newRed.sort((a, b) => (a.time < b.time ? -1 : 1));
+    newRed.forEach(ev => {
+      S.flash.add(ev.id);
+      setTimeout(() => { S.flash.delete(ev.id); }, 1800);
+    });
+    const ev = newRed[newRed.length - 1], m = ev.match || {};
+    showBanner({ status: 'red', label: 'Красный', plate: ev.plate, showPlate: true,
+      text: `Камера ${ev.camera_id}: совпадение в чёрном списке` + (newRed.length > 1 ? ` (новых красных: ${newRed.length})` : ''),
+      detail: [m.matched_camera, m.matched_time ? fmtTime(m.matched_time) : ''].filter(Boolean).join(' · ') });
+  }
+}
+async function loadHistory() {
+  const g = gen, s = S.session;
+  if (!s) return;
+  S.loadingHistory = true; renderCamsB();
+  try {
+    const arr = await api('GET', '/api/events/history?days=' + encodeURIComponent(s.history_days));
+    if (g !== gen) return;
+    clrErr('history');
+    mergeEvents(arr, false);
+    S.historyLoaded = true;
+    if (!S.since) { const d = new Date(Date.now() - s.history_days * 86400000); S.since = isoLocal(d); }
+  } catch (e) {
+    if (g !== gen) return;
+    if (!sessionLost(e)) setErr('history', e, loadHistory);
+  } finally {
+    if (g === gen) { S.loadingHistory = false; renderCamsB(); }
+  }
+}
+async function pollLatest() {
+  const g = gen;
+  try {
+    const arr = await api('GET', '/api/events/latest?since=' + encodeURIComponent(S.since));
+    if (g !== gen) return;
+    clrErr('latest');
+    mergeEvents(arr, true);
+    renderCamsB();
+  } catch (e) {
+    if (g !== gen) return;
+    if (!sessionLost(e)) setErr('latest', e, pollLatest);
+  }
+}
+async function pollTick() {
+  if (!S.session || polling) return;
+  polling = true;
+  const g = gen;
+  try {
+    await Promise.all([S.historyLoaded ? pollLatest() : loadHistory(), refreshBlacklist()]);
+  } finally {
+    polling = false;
+    if (g === gen && S.session) scheduleTick();
+  }
+}
+function scheduleTick() {
+  clearTimeout(pollTimer);
+  const sec = Math.min(10, Math.max(5, Number(S.config.poll_interval_seconds) || 7));
+  pollTimer = setTimeout(pollTick, sec * 1000);
+}
+function startMonitor() {
+  stopMonitor();
+  gen++;
+  S.events = new Map(); S.since = null; S.historyLoaded = false; S.loadingHistory = false;
+  S.collapsed = {}; S.photoOpen = {}; S.busy = {}; S.flash = new Set();
+  S.bl = []; S.excluded = []; S.blLoaded = false; S.banner = null;
+  renderBanner(); renderChrome(); renderCamsB(); renderBlacklist();
+  polling = true;
+  const g = gen;
+  Promise.all([loadHistory(), refreshBlacklist()]).finally(() => {
+    polling = false;
+    if (g === gen && S.session) scheduleTick();
+  });
+}
+function stopMonitor() {
+  gen++;
+  clearTimeout(pollTimer); pollTimer = null; polling = false;
+  clearTimeout(bannerTimer);
+  S.banner = null; S.events = new Map(); S.bl = []; S.excluded = []; S.blLoaded = false; S.historyLoaded = false; S.loadingHistory = false;
+  renderBanner(); renderCamsB(); renderBlacklist();
+}
