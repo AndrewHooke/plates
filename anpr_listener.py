@@ -21,7 +21,7 @@
 Каждое событие ANPR — dict:
     plate, original_plate, event_time, received_at, channel, device_id,
     direction, confidence, plate_color, plate_type, vehicle_type, country,
-    xml (полный XML события)
+    stamp (метка для имён картинок), xml (полный XML события)
 
 Картинки (если камера их присылает) сохраняются в SAVE_DIR с меткой времени события
 в имени файла; связь с номером — по метке времени.
@@ -135,6 +135,7 @@ def _stream_once(on_event):
                 "plate_type": _tag(xml, "plateType"),
                 "vehicle_type": _tag(xml, "vehicleType"),
                 "country": _tag(xml, "country"),
+                "stamp": stamp,  # по нему называются картинки: <stamp>_<n>.jpg
                 "xml": xml,
             }
             on_event(event)
