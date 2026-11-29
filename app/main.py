@@ -1,0 +1,57 @@
+"""Точка входа: uvicorn app.main:app"""
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+
+from apscheduler.schedulers.background import BackgroundScheduler
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import local
+from .config import BASE_DIR
+from .db import DBUnavailable
+from .routers.api import router
+
+log = logging.getLogger("svetofor")
+STATIC_DIR = BASE_DIR / "static"
+
+
+def run_cleanup() -> None:
+    try:
+        log.info("cleanup: %s", local.cleanup())
+    except Exception:  # фоновая задача не должна валить приложение
+        log.exception("cleanup failed")
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    scheduler = BackgroundScheduler()
+    try:
+        local.init()
+        run_cleanup()
+        scheduler.add_job(run_cleanup, "interval", hours=1, id="cleanup")
+        scheduler.start()
+    except Exception:
+        log.exception("startup init failed")
+    yield
+    if scheduler.running:
+        scheduler.shutdown(wait=False)
+
+
+app = FastAPI(title="Светофор", lifespan=lifespan)
+app.include_router(router)
+
+
+@app.exception_handler(DBUnavailable)
+async def _db_unavailable(_: Request, exc: DBUnavailable):
+    return JSONResponse({"detail": str(exc)}, status_code=503)
+
+
+if STATIC_DIR.is_dir():
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+    @app.get("/", include_in_schema=False)
+    def index():
+        return FileResponse(STATIC_DIR / "index.html")
