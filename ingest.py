@@ -1,23 +1,29 @@
 #!/usr/bin/env python3
-"""Ingest: камера (ISAPI alertStream) -> БД распознавания (SQLite).
+"""Ingest: камеры (ISAPI alertStream) -> БД распознавания (SQLite).
 
-    python ingest.py                  # слушать камеру (CAMERA_HOST/USER/PASSWORD)
-    python ingest.py --demo           # демо: история за ~6 дней + новые события каждые несколько секунд
-    python ingest.py --demo --seed-only   # только заполнить историю и выйти
+Камеры берутся из cameras.json (путь — env CAMERAS_FILE, образец — cameras.example.json).
 
-Одна камера = один процесс; для нескольких камер запускайте несколько процессов
-с разными CAMERA_HOST / CAMERA_ID (БД общая, SQLite в режиме WAL).
+    python ingest.py                    # супервизор: по дочернему процессу на каждую enabled-камеру
+    python ingest.py --camera CAM-103   # одна камера из cameras.json (так запускается каждый дочерний процесс)
+
+Падение дочернего процесса -> перезапуск через RESTART_DELAY секунд. Ctrl+C / SIGTERM завершают всех.
+Пароль камеры в логи не пишется. БД общая, SQLite в режиме WAL допускает параллельную запись.
 """
 import argparse
 import os
-import random
 import re
+import signal
 import sqlite3
+import subprocess
 import sys
-from datetime import datetime, timedelta
+import time
+from datetime import datetime
+
+from app.cameras import Camera, CameraConfigError, load_cameras
 
 DB_URL = os.environ.get("RECOGNITION_DB_URL", "sqlite:///data/recognition.db")
 PHOTO_DIR = os.environ.get("PHOTO_DIR", "data/photos")
+RESTART_DELAY = 5  # пауза перед перезапуском упавшего дочернего процесса, с
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS events (
@@ -84,14 +90,6 @@ def parse_confidence(value):
     return round(max(0.0, min(1.0, c)), 4)
 
 
-def default_camera_id(host=None):
-    cid = os.environ.get("CAMERA_ID")
-    if cid:
-        return cid
-    host = host or os.environ.get("CAMERA_HOST", "192.168.1.3")
-    return "CAM-" + host.strip().split(".")[-1]
-
-
 def event_to_row(ev, camera_id):
     """Событие listener -> dict для вставки, либо None, если номер пустой/unknown."""
     raw = ev.get("plate") or ev.get("original_plate")
@@ -139,129 +137,117 @@ def insert_row(conn, row):
     return cur.lastrowid
 
 
-# ---------------------------------------------------------------- live
-def run_live():
+# ---------------------------------------------------------------- одна камера
+def child_env(cam: Camera, base=None) -> dict:
+    """Окружение дочернего процесса: параметры камеры для anpr_listener."""
+    env = dict(base if base is not None else os.environ)
+    env.update(CAMERA_HOST=cam.address, CAMERA_USER=cam.user, CAMERA_PASSWORD=cam.password)
+    return env
+
+
+def run_camera(cam: Camera):
+    """Слушает одну камеру и пишет события в БД с camera_id из конфига."""
+    for k, v in child_env(cam).items():  # anpr_listener читает env при импорте
+        os.environ[k] = v
     os.environ.setdefault("ANPR_SAVE_PICTURES", "1")
     os.environ.setdefault("ANPR_SAVE_DIR", PHOTO_DIR)
     os.makedirs(os.environ["ANPR_SAVE_DIR"], exist_ok=True)
-    import anpr_listener  # импорт после выставления env (читается при импорте)
+    import anpr_listener
 
-    if not anpr_listener.PASSWORD:
-        raise SystemExit("Задайте CAMERA_PASSWORD")
-    camera_id = default_camera_id(anpr_listener.HOST)
+    if not cam.password:
+        raise SystemExit(f"ingest: у камеры {cam.id} в cameras.json не задан password")
     conn = open_db()
-    print(f"ingest: камера {anpr_listener.HOST} как {camera_id} -> {sqlite_path(DB_URL)}; "
+    print(f"ingest: камера {cam.id} ({cam.address}) -> {sqlite_path(DB_URL)}; "
           f"фото -> {os.environ['ANPR_SAVE_DIR']}", flush=True)
 
     def on_event(ev):
-        row = event_to_row(ev, camera_id)
+        row = event_to_row(ev, cam.id)
         if row is None:
             return
         try:
             eid = insert_row(conn, row)
         except sqlite3.Error as e:
-            print(f"ingest: ошибка записи в БД: {e!r}", flush=True)
+            print(f"ingest[{cam.id}]: ошибка записи в БД: {e!r}", flush=True)
             return
-        print(f"[{row['event_time']}] #{eid} {row['plate']} conf={row['confidence']}", flush=True)
+        print(f"[{row['event_time']}] {cam.id} #{eid} {row['plate']} conf={row['confidence']}", flush=True)
 
     anpr_listener.listen(on_event)
 
 
-# ---------------------------------------------------------------- demo
-DEMO_CAMERAS = ["CAM-103", "CAM-104", "CAM-105", "CAM-106", "CAM-107"]
-_LETTERS = "АВЕКМНОРСТУХ"
-_REGIONS = ["77", "97", "197", "177", "99", "50", "150", "750", "78", "178", "47", "23", "161"]
-
-
-def _rand_plate(rng):
-    return (rng.choice(_LETTERS) + "".join(rng.choice("0123456789") for _ in range(3))
-            + rng.choice(_LETTERS) + rng.choice(_LETTERS) + rng.choice(_REGIONS))
-
-
-def _dirty(plate, rng):
-    """Грязный вариант: нечитаемые символы '_' или обрезка."""
-    kind = rng.choice(["us", "us", "trunc", "q"])
-    chars = list(plate)
-    if kind == "us":
-        for i in rng.sample(range(len(chars)), rng.choice([1, 1, 2])):
-            chars[i] = "_"
-    elif kind == "q":
-        chars[rng.randrange(len(chars))] = "?"
-    else:
-        chars = chars[:rng.choice([6, 7])]
-    return "".join(chars)
-
-
-class DemoGenerator:
-    def __init__(self, seed=None):
-        self.rng = random.Random(seed)
-        # пул «повторяющихся» машин, чтобы на разных камерах были совпадения
-        self.pool = [_rand_plate(self.rng) for _ in range(60)]
-
-    def make(self, when, camera=None):
-        r = self.rng
-        cam = camera or r.choice(DEMO_CAMERAS)
-        plate = r.choice(self.pool) if r.random() < 0.55 else _rand_plate(r)
-        raw = plate
-        if r.random() < 0.18:
-            plate = _dirty(plate, r)
-            raw = plate
-            conf = round(r.uniform(0.35, 0.74), 2)
-        else:
-            conf = round(r.uniform(0.80, 0.99), 2)
-        return {
-            "plate": plate,
-            "event_time": when.strftime("%Y-%m-%d %H:%M:%S"),
-            "camera_id": cam,
-            "photo": None,
-            "confidence": conf,
-            "direction": r.choice(["forward", "reverse"]),
-            "raw_plate": raw,
-        }
-
-
-def seed_history(conn, gen, days=6, count=700):
-    now = datetime.now()
-    times = sorted(now - timedelta(seconds=gen.rng.uniform(30, days * 86400)) for _ in range(count))
-    for t in times:
-        conn.execute(INSERT, gen.make(t))
-    conn.commit()
-    return count
-
-
-def run_demo(seed_only=False, interval=(3, 9)):
-    import time
-    conn = open_db()
-    gen = DemoGenerator()
-    n = conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
-    if n == 0 or seed_only:
-        print(f"demo: добавлено {seed_history(conn, gen)} исторических событий -> {sqlite_path(DB_URL)}", flush=True)
-    else:
-        print(f"demo: в БД уже {n} событий, историю не добавляю", flush=True)
-    if seed_only:
-        return
-    print("demo: генерирую новые события (Ctrl+C для выхода)", flush=True)
+# ---------------------------------------------------------------- супервизор
+def supervise(cams, restart_delay=RESTART_DELAY, spawn=None, sleep=time.sleep, stop=None):
+    """Запускает по процессу на камеру, перезапускает упавшие, по сигналу завершает все.
+    `spawn(cam)` -> Popen-подобный объект (poll/terminate/wait/kill); `stop` — threading.Event-подобный."""
+    spawn = spawn or _spawn_child
+    stopping = stop or _StopFlag()
+    if stop is None:
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            signal.signal(sig, lambda *_: stopping.set())
+    procs, restart_at = {}, {}
+    for c in cams:
+        procs[c.id] = spawn(c)
+        print(f"ingest: запущена камера {c.id} ({c.address})", flush=True)
     try:
-        while True:
-            time.sleep(gen.rng.uniform(*interval))
-            row = gen.make(datetime.now())
-            eid = insert_row(conn, row)
-            print(f"[{row['event_time']}] #{eid} {row['camera_id']} {row['plate']} conf={row['confidence']}", flush=True)
-    except KeyboardInterrupt:
-        pass
+        while not stopping.is_set():
+            now = time.monotonic()
+            for c in cams:
+                p = procs.get(c.id)
+                if p is not None and p.poll() is not None:
+                    print(f"ingest: камера {c.id} завершилась (код {p.poll()}), перезапуск через {restart_delay} с",
+                          flush=True)
+                    procs[c.id], restart_at[c.id] = None, now + restart_delay
+                if procs.get(c.id) is None and now >= restart_at.get(c.id, 0):
+                    procs[c.id] = spawn(c)
+                    print(f"ingest: камера {c.id} перезапущена", flush=True)
+            sleep(0.5)
+    finally:
+        print("ingest: остановка...", flush=True)
+        live = [p for p in procs.values() if p is not None]
+        for p in live:
+            if p.poll() is None:
+                p.terminate()
+        for p in live:
+            try:
+                p.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+
+
+class _StopFlag:
+    def __init__(self):
+        self._v = False
+
+    def set(self):
+        self._v = True
+
+    def is_set(self):
+        return self._v
+
+
+def _spawn_child(cam: Camera):
+    return subprocess.Popen([sys.executable, os.path.abspath(__file__), "--camera", cam.id],
+                            env=child_env(cam))
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--demo", action="store_true", help="демо-события без камеры")
-    ap.add_argument("--seed-only", action="store_true", help="с --demo: только история, затем выход")
+    ap.add_argument("--camera", metavar="ID", help="слушать только одну камеру из cameras.json")
     a = ap.parse_args(argv)
-    if a.seed_only and not a.demo:
-        ap.error("--seed-only работает только вместе с --demo")
-    if a.demo:
-        run_demo(seed_only=a.seed_only)
-    else:
-        run_live()
+    try:
+        cams = load_cameras()
+    except CameraConfigError as e:
+        raise SystemExit(f"ingest: ошибка конфигурации камер: {e}")
+    if a.camera:
+        cam = next((c for c in cams if c.id == a.camera), None)
+        if cam is None:
+            raise SystemExit(f"ingest: камера «{a.camera}» не найдена в cameras.json")
+        return run_camera(cam)
+    active = [c for c in cams if c.enabled]
+    if not active:
+        raise SystemExit("ingest: нет камер для запуска — добавьте включённые камеры в cameras.json "
+                         "(образец: cameras.example.json)")
+    supervise(active)
 
 
 if __name__ == "__main__":
