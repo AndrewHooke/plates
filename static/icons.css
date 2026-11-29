@@ -1,0 +1,39 @@
+/* Tabler Icons 2.47.0 (подмножество) */
+@font-face{font-family:"tabler-icons";font-style:normal;font-weight:400;font-display:block;src:url("/static/fonts/tabler-icons.woff2") format("woff2")}
+.ti{font-family:"tabler-icons" !important;speak:none;font-style:normal;font-weight:normal;font-variant:normal;text-transform:none;line-height:1;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale}
+.ti-settings:before{content:"\eb20"}
+.ti-eye:before{content:"\ea9a"}
+.ti-ban:before{content:"\ea2e"}
+.ti-sun:before{content:"\eb30"}
+.ti-moon:before{content:"\eaf8"}
+.ti-layout-sidebar-left-collapse:before{content:"\f004"}
+.ti-layout-sidebar-left-expand:before{content:"\f005"}
+.ti-clock:before{content:"\ea70"}
+.ti-player-stop-filled:before{content:"\f695"}
+.ti-circle-x:before{content:"\ea6a"}
+.ti-circle-check:before{content:"\ea67"}
+.ti-x:before{content:"\eb55"}
+.ti-minus:before{content:"\eaf2"}
+.ti-plus:before{content:"\eb0b"}
+.ti-alert-triangle:before{content:"\ea06"}
+.ti-history:before{content:"\ebea"}
+.ti-rocket:before{content:"\ec45"}
+.ti-camera:before{content:"\ea54"}
+.ti-traffic-lights:before{content:"\ed39"}
+.ti-search:before{content:"\eb1c"}
+.ti-shield-check:before{content:"\eb22"}
+.ti-device-cctv:before{content:"\ee74"}
+.ti-chevron-up:before{content:"\ea62"}
+.ti-chevron-down:before{content:"\ea5f"}
+.ti-info-circle:before{content:"\eac5"}
+.ti-photo:before{content:"\eb0a"}
+.ti-check:before{content:"\ea5e"}
+.ti-database:before{content:"\ea88"}
+.ti-circle-check-filled:before{content:"\f704"}
+.ti-filter:before{content:"\eaa5"}
+.ti-trash:before{content:"\eb41"}
+.ti-arrow-back-up:before{content:"\eb77"}
+.ti-refresh:before{content:"\eb13"}
+.ti-alert-circle:before{content:"\ea05"}
+.ti-loader-2:before{content:"\f226"}
+.ti-plug-connected-x:before{content:"\f0a0"}
