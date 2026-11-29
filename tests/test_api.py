@@ -1,0 +1,192 @@
+import sqlite3
+from datetime import datetime, timedelta
+
+from conftest import fmt
+
+
+def test_config_and_health(client, rec):
+    c = client.get("/api/config").json()
+    assert c["max_lookback_minutes"] == 28800 and c["expiry_days"] == 20
+    assert client.get("/api/health").json() == {"ok": True, "db": True}
+
+
+def test_cameras(client, rec):
+    rec.add("А111АА77", "A1")
+    rec.add("А112АА77", "A1")
+    rec.add("А113АА77", "B1")
+    cams = {x["id"]: x for x in client.get("/api/cameras?days=5").json()}
+    assert cams["A1"]["events_count"] == 2 and cams["A1"]["name"] == "Зона А"
+
+
+def test_no_session_409(client, rec):
+    for m, u in [("get", "/api/blacklist"), ("get", "/api/events/history"),
+                 ("get", "/api/events/latest?since=2025-01-01T00:00:00")]:
+        assert getattr(client, m)(u).status_code == 409
+    assert client.post("/api/check", json={"plate": "А123ВС197"}).status_code == 409
+    assert client.get("/api/session/current").status_code == 404
+
+
+def test_session_validation(client):
+    base = {"cameras_a": ["A"], "cameras_b": ["B"], "lookback_minutes": 10, "history_days": 2}
+    assert client.post("/api/session", json={**base, "cameras_a": []}).status_code == 422
+    assert client.post("/api/session", json={**base, "cameras_b": ["A"]}).status_code == 422
+    assert client.post("/api/session", json={**base, "lookback_minutes": 28801}).status_code == 422
+    assert client.post("/api/session", json={**base, "history_days": 6}).status_code == 422
+
+
+def test_session_lifecycle(client, session):
+    cur = client.get("/api/session/current").json()
+    assert cur["cameras_a"] == ["A1", "A2"] and cur["active"] and cur["history_days"] == 2
+    assert client.delete("/api/session").json() == {"status": "stopped"}
+    assert client.get("/api/session/current").status_code == 404
+
+
+def test_blacklist_window_and_dedupe(client, rec, session):
+    rec.add("А123ВС197", "A1", ago_min=30)
+    new = rec.add("а123вс197", "A2", ago_min=5)  # латиница, дубль — свежее
+    rec.add("В456КМ797", "A1", ago_min=120)  # вне lookback=60
+    rec.add("Е777КХ77", "B1", ago_min=5)  # камера Б
+    bl = client.get("/api/blacklist").json()
+    assert [b["plate"] for b in bl] == ["А123ВС197"]
+    assert bl[0]["event_id"] == new and bl[0]["camera_id"] == "A2" and bl[0]["days_remaining"] == 20
+
+
+def test_20_day_ceiling(client, rec):
+    client.post("/api/session", json={"cameras_a": ["A1"], "cameras_b": ["B1"],
+                                      "lookback_minutes": 28800})
+    rec.add("А111АА77", "A1", ago_min=19 * 1440)
+    rec.add("А222АА77", "A1", ago_min=21 * 1440)
+    bl = client.get("/api/blacklist").json()
+    assert [b["plate"] for b in bl] == ["А111АА77"] and bl[0]["days_remaining"] == 1
+
+
+def test_ceiling_applies_with_db_beyond(rec):
+    from app import service
+    now = datetime.now()
+    s = {"lookback_minutes": 10 ** 6}
+    assert service.blacklist_since(s, now) == now - timedelta(days=20)
+
+
+def test_exclude_restore(client, rec, session):
+    rec.add("А123ВС197", "A1")
+    assert client.post("/api/blacklist/exclude", json={"plate": "a123bc 197"}).json()["plate"] == "А123ВС197"
+    assert client.get("/api/blacklist").json() == []
+    ex = client.get("/api/blacklist/excluded").json()
+    assert ex[0]["plate"] == "А123ВС197" and ex[0]["camera_id"] == "A1"
+    # исключённый номер на камере Б -> green
+    rec.add("А123ВС197", "B1")
+    h = client.get("/api/events/history").json()
+    assert h[0]["status"] == "green"
+    assert client.delete("/api/blacklist/exclude/А123ВС197").status_code == 200
+    assert len(client.get("/api/blacklist").json()) == 1
+    assert client.post("/api/check", json={"plate": "А123ВС197"}).json()["status"] == "red"
+    assert client.delete("/api/blacklist/exclude/А123ВС197").status_code == 404
+
+
+def test_history_statuses_limit_and_journal(client, rec, session, monkeypatch):
+    rec.add("А123ВС197", "A1", ago_min=10)
+    rec.add("А123ВС197", "B1", ago_min=4, conf=0.99)  # red
+    rec.add("А123ВС19?", "B1", ago_min=3, conf=0.4)  # yellow
+    rec.add("К999КК99", "B1", ago_min=2, conf=0.99)  # green
+    rec.add("К998КК99", "B1", ago_min=3 * 1440)  # старше 2 дней
+    h = client.get("/api/events/history").json()
+    assert [e["status"] for e in h] == ["green", "yellow", "red"]  # новые сверху
+    y = h[1]
+    assert y["match"]["matched_plate"] == "А123ВС197" and y["match"]["candidates"] and not y["resolved"]
+    assert len(client.get("/api/events/history?days=5").json()) == 4
+    # повтор не плодит записи журнала
+    client.get("/api/events/history")
+    assert len(client.get("/api/events?camera_id=B1").json()) == 4
+    assert client.get("/api/events?camera_id=ZZ").json() == []
+    monkeypatch.setenv("HISTORY_LIMIT", "2")
+    assert len(client.get("/api/events/history?days=5").json()) == 2
+
+
+def test_latest_since(client, rec, session):
+    rec.add("К111КК99", "B1", ago_min=30, conf=0.9)
+    rec.add("К222КК99", "B1", ago_min=1, conf=0.9)
+    since = (datetime.now() - timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%S")
+    r = client.get("/api/events/latest", params={"since": since}).json()
+    assert [e["plate"] for e in r] == ["К222КК99"]
+    assert r[0]["time"].count("T") == 1
+
+
+def test_resolve(client, rec, session):
+    rec.add("А123ВС197", "A1", ago_min=10)
+    rec.add("А123ВС19?", "B1", ago_min=3, conf=0.4)
+    rec.add("К999КК99", "B1", ago_min=2, conf=0.99)
+    h = client.get("/api/events/history").json()
+    green, yellow = h[0], h[1]
+    assert client.patch(f"/api/events/{green['id']}/resolve", json={"verdict": "red"}).status_code == 409
+    assert client.patch(f"/api/events/{yellow['id']}/resolve", json={"verdict": "x"}).status_code == 422
+    assert client.patch("/api/events/9999/resolve", json={"verdict": "red"}).status_code == 404
+    r = client.patch(f"/api/events/{yellow['id']}/resolve", json={"verdict": "red"},
+                     headers={"X-Operator": "ivan"})
+    assert r.status_code == 200
+    ev = r.json()
+    assert ev["status"] == "red" and ev["reviewed_by"] == "ivan" and ev["resolved"]
+    assert client.patch(f"/api/events/{yellow['id']}/resolve", json={"verdict": "green"}).status_code == 409
+    # статус сохраняется при повторной загрузке истории
+    again = client.get("/api/events/history").json()
+    assert again[1]["status"] == "red"
+
+
+def test_check_manual(client, rec, session):
+    rec.add("В456КМ797", "A1", ago_min=5, pic="x_0.jpg")
+    r = client.post("/api/check", json={"plate": "b456km797", "source_camera": "B1"}).json()
+    assert r["status"] == "red" and r["matched_camera"] == "A1" and r["similarity"] == 1.0
+    assert r["photo_urls"]
+    r = client.post("/api/check", json={"plate": "В456КМ79?"}).json()  # '?' -> грязный
+    assert r["status"] == "yellow" and r["candidates"][0]["plate"] == "В456КМ797"
+    assert client.post("/api/check", json={"plate": "Н000НН00"}).json()["status"] == "green"
+    j = client.get("/api/events").json()
+    assert len(j) == 3 and all(e["manual"] for e in j)
+    assert client.post("/api/check", json={"plate": ""}).status_code == 422
+
+
+def test_db_unavailable_503_and_startup(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.main import app
+    monkeypatch.setenv("RECOGNITION_DB_URL", f"sqlite:///{tmp_path}/nope/missing.db")
+    monkeypatch.setenv("LOCAL_DB_PATH", str(tmp_path / "l.db"))
+    with TestClient(app) as c:
+        assert c.get("/api/health").json() == {"ok": False, "db": False}
+        assert c.get("/api/cameras").status_code == 503
+        assert not (tmp_path / "nope").exists()  # БД не создаётся
+        c.post("/api/session", json={"cameras_a": ["A"], "cameras_b": ["B"], "lookback_minutes": 5})
+        assert c.get("/api/blacklist").status_code == 503
+        assert c.get("/api/blacklist").json()["detail"]
+
+
+def test_cleanup(client, rec):
+    from app import local
+    old = (datetime.now() - timedelta(days=31)).strftime("%Y-%m-%d %H:%M:%S")
+    local.exclude("А111АА77")
+    local.journal_add("А111АА77", "B1", datetime.now(), "green", None, None)
+    with local.conn() as c:
+        c.execute("UPDATE excluded SET excluded_at=?", (old,))
+        c.execute("UPDATE journal SET created_at=?", (old,))
+    assert local.cleanup() == {"excluded": 1, "journal": 1}
+
+
+def test_photos(client, rec, tmp_path):
+    (tmp_path / "photos" / "s_0.jpg").write_bytes(b"\xff\xd8JPG0")
+    (tmp_path / "photos" / "s_1.jpg").write_bytes(b"\xff\xd8JPG1")
+    e = rec.add("А123ВС197", "A1", pic="s_0.jpg")
+    assert client.get(f"/api/photo/{e}").json() == {"url": f"/api/photo/{e}/image?n=0"}
+    assert client.get(f"/api/photo/{e}/image").content == b"\xff\xd8JPG0"
+    assert client.get(f"/api/photo/{e}/image?n=1").content == b"\xff\xd8JPG1"
+    assert client.get(f"/api/photo/{e}/image?n=2").status_code == 404
+    assert client.get("/api/photo/9999/image").status_code == 404
+    b = rec.add("А1", "A1", pic=b"\x89PNGdata")
+    d = client.get(f"/api/photo/{b}").json()
+    assert d["mime"] == "image/png" and d["base64"]
+    assert client.get(f"/api/photo/{b}/image").content == b"\x89PNGdata"
+    u = rec.add("А2", "A1", pic="http://cam/x.jpg")
+    assert client.get(f"/api/photo/{u}").json() == {"url": "http://cam/x.jpg"}
+
+
+def test_photo_path_traversal(client, rec, tmp_path):
+    for evil in ["../secret.txt", "../../etc/passwd", str(tmp_path / "secret.txt"), "..", "a/../../secret.txt"]:
+        e = rec.add("А123ВС197", "A1", pic=evil)
+        assert client.get(f"/api/photo/{e}/image").status_code == 404, evil
