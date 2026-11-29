@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="dark" data-sidebar="expanded">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Светофор</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 22 34'%3E%3Crect x='1' y='1' width='20' height='32' rx='6' fill='%231a1d27' stroke='%23333'/%3E%3Ccircle cx='11' cy='8' r='4' fill='%23ef4444'/%3E%3Ccircle cx='11' cy='17' r='4' fill='%23f59e0b'/%3E%3Ccircle cx='11' cy='26' r='4' fill='%2322c55e'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/fonts.css">
+<link rel="stylesheet" href="/static/icons.css">
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<div id="app">
+
+  <aside class="sidebar">
+    <div class="brand">
+      <svg width="22" height="34" viewBox="0 0 22 34" style="flex:none">
+        <rect x="1" y="1" width="20" height="32" rx="6" fill="var(--bg-surface)" stroke="var(--border-strong)" stroke-width="1"></rect>
+        <circle cx="11" cy="8" r="4.2" fill="var(--unlit)"></circle>
+        <circle cx="11" cy="17" r="4.2" fill="var(--unlit)"></circle>
+        <circle id="tl-green" cx="11" cy="26" r="4.2" fill="var(--unlit)"></circle>
+      </svg>
+      <div class="lbl brand-txt">
+        <span class="brand-name">Светофор</span>
+        <span class="brand-sub">Биобезопасность · АЧС</span>
+      </div>
+    </div>
+
+    <nav class="nav">
+      <button class="nav-btn" data-nav="setup" title="Конфигурация сессии" aria-label="Конфигурация"><i class="ti ti-settings"></i><span class="lbl">Настройка</span></button>
+      <button class="nav-btn" data-nav="monitor" title="Мониторинг камер Б" aria-label="Мониторинг"><i class="ti ti-eye"></i><span class="lbl">Мониторинг</span></button>
+      <button class="nav-btn" data-nav="blacklist" title="Чёрный список" aria-label="Чёрный список"><i class="ti ti-ban"></i><span class="lbl nav-bl">Чёрный список <span class="badge js-active-count">0</span></span></button>
+    </nav>
+
+    <div class="side-foot">
+      <div class="side-pill"><span class="dot9 js-pill-dot"></span><span class="lbl js-pill-text">Не настроена</span></div>
+      <button class="foot-btn js-theme" title="Сменить тему" aria-label="Сменить тему"><i class="ti ti-sun js-theme-icon"></i><span class="lbl js-theme-label">Светлая тема</span></button>
+      <button class="foot-btn js-collapse" title="Свернуть меню" aria-label="Свернуть меню"><i class="ti ti-layout-sidebar-left-collapse js-collapse-icon"></i><span class="lbl">Свернуть</span></button>
+    </div>
+  </aside>
+
+  <div class="col">
+    <div id="errbar" class="errbar" role="alert" hidden>
+      <i class="ti ti-alert-circle"></i>
+      <span id="errtext" class="errtext"></span>
+      <button id="errretry" class="errbtn"><i class="ti ti-refresh"></i>Повторить</button>
+      <button id="errclose" class="errx" title="Скрыть" aria-label="Скрыть"><i class="ti ti-x"></i></button>
+    </div>
+
+    <header class="topbar">
+      <h1 id="view-title">Конфигурация сессии</h1>
+      <div class="pill js-pill"><span class="dot8 js-pill-dot"></span><span class="js-pill-text">Не настроена</span></div>
+      <div class="clock"><i class="ti ti-clock"></i><span id="clock"></span></div>
+      <button id="stop-btn" class="stop-btn" title="Остановить сессию" aria-label="Остановить сессию" hidden><i class="ti ti-player-stop-filled"></i>Остановить сессию</button>
+      <button class="theme-btn js-theme" title="Сменить тему" aria-label="Сменить тему"><i class="ti ti-sun js-theme-icon"></i></button>
+    </header>
+
+    <main id="main">
+
+      <!-- ===== Настройка ===== -->
+      <div id="v-setup" class="view setup">
+        <section>
+          <div class="cap">Назначение камер</div>
+          <h2 class="h2">Роли источников видеопотока</h2>
+          <p class="lead">Камеры зоны АЧС формируют чёрный список (роль А). Камеры на воротах сверяют въезд (роль Б).</p>
+          <div class="cams3">
+            <div class="colwrap">
+              <div class="colhead"><span class="cap">Доступные</span><span class="cap-sub" id="avail-count">0 камер</span></div>
+              <div class="colscroll" id="cams-pool"></div>
+            </div>
+            <div class="colwrap role roleA">
+              <div class="colhead"><span class="cap role-t">Роль А · Зона АЧС</span><span class="role-s"><i class="ti ti-circle-x"></i>источник списка</span></div>
+              <div class="colscroll" id="cams-a"></div>
+            </div>
+            <div class="colwrap role roleB">
+              <div class="colhead"><span class="cap role-t">Роль Б · Ворота</span><span class="role-s"><i class="ti ti-circle-check"></i>проверка въезда</span></div>
+              <div class="colscroll" id="cams-b"></div>
+            </div>
+          </div>
+        </section>
+
+        <section class="params">
+          <div class="pcard">
+            <div class="phead"><span class="pnum red">1</span><span class="cap">Параметр · камеры А</span></div>
+            <h3 class="h3">Окно чёрного списка</h3>
+            <p class="pdesc">Насколько далеко назад смотреть в записях камер зоны АЧС. Определяет угрозу. Диапазон: 1 мин — 20 дней.</p>
+            <div class="bigval mono" id="range-label">3 дня 0 часов</div>
+            <div class="sliderrow">
+              <button class="sq red" id="range-dec" title="Меньше" aria-label="Уменьшить"><i class="ti ti-minus"></i></button>
+              <input type="range" id="range-slider" class="stf-range" min="0" max="1000" value="815" aria-label="Окно чёрного списка">
+              <button class="sq red" id="range-inc" title="Больше" aria-label="Увеличить"><i class="ti ti-plus"></i></button>
+            </div>
+            <div class="slider-ends mono"><span>1 мин</span><span>20 дней</span></div>
+            <div class="chips" id="range-presets"></div>
+          </div>
+
+          <div class="pcard">
+            <div class="phead"><span class="pnum green">2</span><span class="cap">Параметр · камеры Б</span></div>
+            <h3 class="h3">Начальная загрузка истории</h3>
+            <p class="pdesc">Сколько дней событий на въездных камерах подтянуть при старте сессии — чтобы оператор сразу видел, что происходило до него. Диапазон: 1 — 5 дней.</p>
+            <div class="bigval mono" id="load-label">2 дня</div>
+            <div class="chips chips-load" id="load-presets"></div>
+          </div>
+        </section>
+
+        <section class="notes">
+          <div class="note red"><i class="ti ti-alert-triangle"></i><span>Записи старше <span class="js-expiry">20</span> дней исключаются системой автоматически.</span></div>
+          <div class="note green"><i class="ti ti-history"></i><span>При старте подтянется <span id="note-load">2 дня</span> истории по камерам Б.</span></div>
+        </section>
+
+        <div class="launchbar">
+          <span class="summary" id="summary"></span>
+          <button id="launch-btn" class="launch" title="Запустить сессию" aria-label="Запустить сессию"><i class="ti ti-rocket"></i>Запустить сессию</button>
+        </div>
+      </div>
+
+      <!-- ===== Мониторинг ===== -->
+      <div id="v-monitor" class="view monitor" hidden>
+        <div class="tabs">
+          <button class="tab" data-tab="b" title="Камеры Б"><i class="ti ti-camera"></i>Камеры Б · проверка въезда</button>
+          <button class="tab" data-tab="a" title="Камеры А"><i class="ti ti-ban"></i>Камеры А · чёрный список <span class="badge js-active-count">0</span></button>
+        </div>
+
+        <div id="nosession" class="empty-state" hidden>
+          <div class="es-ico"><i class="ti ti-traffic-lights"></i></div>
+          <div class="es-t">Сессия не настроена</div>
+          <div class="es-s">Назначьте камеры по ролям и запустите сессию на экране настройки.</div>
+          <button class="primary" data-nav="setup"><i class="ti ti-settings"></i>Перейти к настройке</button>
+        </div>
+
+        <!-- вкладка Б -->
+        <div id="tab-b" hidden>
+          <div class="card checkbar">
+            <i class="ti ti-search"></i>
+            <input id="check-input" class="stf-in" placeholder="А 000 АА 000  —  введите номер для проверки" aria-label="Номер для проверки" autocomplete="off" spellcheck="false">
+            <button id="check-btn" class="primary check-go" title="Проверить"><i class="ti ti-shield-check"></i>Проверить</button>
+          </div>
+          <div id="banner-box"></div>
+          <div id="cams-b-list" class="cams-b-list"></div>
+        </div>
+
+        <!-- вкладка А -->
+        <div id="tab-a" hidden>
+          <div class="stats">
+            <div class="stat"><div class="cap">Активных</div><div class="stat-v mono red js-active-count">0</div></div>
+            <div class="stat"><div class="cap">Исключено</div><div class="stat-v mono sec" id="stat-excluded">0</div></div>
+            <div class="stat"><div class="cap">Камер А</div><div class="stat-v mono" id="stat-cams-a">0</div></div>
+            <div class="stat"><div class="cap">Окно</div><div class="stat-v2" id="stat-window">—</div></div>
+          </div>
+
+          <div class="filterbar">
+            <i class="ti ti-filter"></i>
+            <input id="filter-input" class="stf-in" placeholder="Фильтр по номеру..." aria-label="Фильтр" autocomplete="off" spellcheck="false">
+            <button id="filter-clear" class="filter-x" title="Очистить" aria-label="Очистить" hidden><i class="ti ti-x"></i></button>
+          </div>
+
+          <div class="card table">
+            <div class="trow thead"><span>Номер</span><span>Камера А</span><span class="r">Время</span><span class="r">Осталось</span><span class="r">Действие</span></div>
+            <div id="bl-rows"></div>
+            <div id="bl-empty" class="bl-empty" hidden>Нет активных записей</div>
+            <div id="bl-excluded" hidden>
+              <div class="exc-head">Исключены вручную</div>
+              <div id="bl-excluded-rows"></div>
+            </div>
+          </div>
+
+          <div class="foot-note"><i class="ti ti-info-circle"></i><span>Удаление немедленно убирает номер из всех проверок. Автоудаление через <span class="js-expiry">20</span> дней.</span></div>
+        </div>
+      </div>
+
+    </main>
+  </div>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>
