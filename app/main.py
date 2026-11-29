@@ -9,7 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import cameras, local
+from . import cameras, db, local
 from .config import BASE_DIR
 from .db import DBUnavailable
 from .routers.api import router
@@ -38,6 +38,8 @@ async def lifespan(app: FastAPI):
     scheduler = BackgroundScheduler()
     try:
         local.init()
+        if db.init_events_db():
+            log.info("БД событий не найдена — создана пустая схема")
         run_cleanup()
         scheduler.add_job(run_cleanup, "interval", hours=1, id="cleanup")
         scheduler.start()

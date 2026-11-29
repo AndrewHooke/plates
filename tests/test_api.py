@@ -144,21 +144,71 @@ def test_check_manual(client, rec, session):
     assert client.post("/api/check", json={"plate": ""}).status_code == 422
 
 
-def test_db_unavailable_503_and_startup(tmp_path, monkeypatch):
-    from fastapi.testclient import TestClient
-    from app.main import app
-    monkeypatch.setenv("RECOGNITION_DB_URL", f"sqlite:///{tmp_path}/nope/missing.db")
+def _empty_env(tmp_path, monkeypatch, db_url):
+    monkeypatch.setenv("RECOGNITION_DB_URL", db_url)
     monkeypatch.setenv("LOCAL_DB_PATH", str(tmp_path / "l.db"))
+    monkeypatch.setenv("PHOTO_DIR", str(tmp_path / "photos"))
     (tmp_path / "cams.json").write_text('{"cameras":[{"id":"A","host":"h"},{"id":"B","host":"g"}]}')
     monkeypatch.setenv("CAMERAS_FILE", str(tmp_path / "cams.json"))
+
+
+def test_missing_db_file_initialized_and_empty_system_works(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.main import app
+    for k, v in {"DB_TABLE": "events", "COL_ID": "id", "COL_PLATE": "plate", "COL_TIME": "event_time",
+                 "COL_CAMERA": "camera_id", "COL_PHOTO": "photo", "COL_CONFIDENCE": "confidence"}.items():
+        monkeypatch.setenv(k, v)
+    path = tmp_path / "newdir" / "recognition.db"
+    _empty_env(tmp_path, monkeypatch, f"sqlite:///{path}")
+    with TestClient(app) as c:
+        assert path.exists()  # пустая схема создана при старте
+        assert c.get("/api/health").json() == {"ok": True, "db": True}
+        assert [(x["id"], x["events_count"]) for x in c.get("/api/cameras").json()] == [("A", 0), ("B", 0)]
+        r = c.post("/api/session", json={"cameras_a": ["A"], "cameras_b": ["B"], "lookback_minutes": 5})
+        assert r.status_code == 200
+        assert c.get("/api/events/history").json() == []
+        assert c.get("/api/events/latest?since=2000-01-01T00:00:00").json() == []
+        assert c.get("/api/blacklist").json() == []
+        chk = c.post("/api/check", json={"plate": "А123ВС197"})
+        assert chk.status_code == 200 and chk.json()["status"] == "green"
+    # ingest поверх созданной бэкендом схемы не конфликтует
+    import ingest
+    conn = ingest.open_db(f"sqlite:///{path}")
+    ingest.insert_row(conn, ingest.event_to_row({"plate": "A1", "stamp": "s"}, "A"))
+    conn.close()
+
+
+def test_missing_db_file_created_lazily(tmp_path, monkeypatch):
+    from app import db
+    path = tmp_path / "x" / "r.db"
+    _empty_env(tmp_path, monkeypatch, f"sqlite:///{path}")
+    assert db.ping() and path.exists()
+
+
+def test_unavailable_db_still_503(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from app.main import app
+    # битый файл
+    bad = tmp_path / "bad.db"
+    bad.write_bytes(b"not a sqlite database" * 100)
+    _empty_env(tmp_path, monkeypatch, f"sqlite:///{bad}")
     with TestClient(app) as c:
         assert c.get("/api/health").json() == {"ok": False, "db": False}
-        # БД ещё не создана ingest-ом: камеры из конфига без событий
-        assert [(x["id"], x["events_count"]) for x in c.get("/api/cameras").json()] == [("A", 0), ("B", 0)]
-        assert not (tmp_path / "nope").exists()  # БД не создаётся
+        assert c.get("/api/cameras").status_code == 503
         c.post("/api/session", json={"cameras_a": ["A"], "cameras_b": ["B"], "lookback_minutes": 5})
-        assert c.get("/api/blacklist").status_code == 503
-        assert c.get("/api/blacklist").json()["detail"]
+        r = c.get("/api/blacklist")
+        assert r.status_code == 503 and r.json()["detail"]
+    # путь нельзя создать (родитель — обычный файл)
+    _empty_env(tmp_path, monkeypatch, f"sqlite:///{bad}/sub/r.db")
+    with TestClient(app) as c:
+        assert c.get("/api/health").json() == {"ok": False, "db": False}
+        assert c.get("/api/cameras").status_code == 503
+
+
+def test_non_sqlite_url_not_created(tmp_path, monkeypatch):
+    from app import db
+    _empty_env(tmp_path, monkeypatch, "postgresql://u:p@127.0.0.1:1/none")
+    assert db.init_events_db() is False
 
 
 def test_cleanup(client, rec):

@@ -1,7 +1,6 @@
 """READ-ONLY доступ к БД распознавания. Колонки берутся из маппинга в env."""
 from __future__ import annotations
 
-import os
 import re
 import sqlite3
 from datetime import datetime, timedelta
@@ -13,6 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.pool import NullPool
 
 from . import cameras as cameras_cfg
+from . import schema
 from .config import get_settings
 
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_$.]*$")
@@ -68,8 +68,18 @@ def parse_time(v) -> datetime | None:
         return None
 
 
+def init_events_db() -> bool:
+    """Разовая инициализация собственной sqlite-БД событий (если файла нет). Не-sqlite не трогаем."""
+    url = get_settings().db_url
+    try:
+        return schema.ensure_db_file(url)
+    except (sqlite3.Error, OSError) as exc:
+        raise DBUnavailable(f"БД распознавания недоступна: {exc.__class__.__name__}") from exc
+
+
 def _run(sql, params: dict, expanding: list[str] | None = None):
     s = get_settings()
+    init_events_db()  # файла нет -> создаём пустую схему; дальше доступ read-only
     stmt = text(sql)
     if expanding:
         stmt = stmt.bindparams(*[bindparam(n, expanding=True) for n in expanding])
@@ -104,19 +114,13 @@ def list_cameras(days: int) -> list[dict]:
     cams = cameras_cfg.configured()
     if not cams:
         return []
-    stats: dict[str, tuple] = {}
-    try:
-        s = get_settings()
-        t, cam, tm = _ident(s.table), _ident(s.col_camera), _ident(s.col_time)
-        rows = _run(
-            f"SELECT {cam} AS id, MAX({tm}) AS last_seen, COUNT(*) AS cnt FROM {t} "
-            f"WHERE {tm} >= :since AND {cam} IN :cams GROUP BY {cam}",
-            {"since": _tparam(datetime.now() - timedelta(days=days)), "cams": [c.id for c in cams]}, ["cams"])
-        stats = {str(r["id"]): (parse_time(r["last_seen"]), r["cnt"]) for r in rows}
-    except DBUnavailable:
-        # БД событий ещё не создана ingest-ом (чистая установка) — камеры без событий
-        if not (is_sqlite() and not os.path.exists(make_url(get_settings().db_url).database or "")):
-            raise
+    s = get_settings()
+    t, cam, tm = _ident(s.table), _ident(s.col_camera), _ident(s.col_time)
+    rows = _run(
+        f"SELECT {cam} AS id, MAX({tm}) AS last_seen, COUNT(*) AS cnt FROM {t} "
+        f"WHERE {tm} >= :since AND {cam} IN :cams GROUP BY {cam}",
+        {"since": _tparam(datetime.now() - timedelta(days=days)), "cams": [c.id for c in cams]}, ["cams"])
+    stats = {str(r["id"]): (parse_time(r["last_seen"]), r["cnt"]) for r in rows}
     out = []
     for c in cams:
         ls, cnt = stats.get(c.id, (None, 0))

@@ -19,26 +19,12 @@ import sys
 import time
 from datetime import datetime
 
+from app.schema import init_schema
 from app.cameras import Camera, CameraConfigError, load_cameras
 
 DB_URL = os.environ.get("RECOGNITION_DB_URL", "sqlite:///data/recognition.db")
 PHOTO_DIR = os.environ.get("PHOTO_DIR", "data/photos")
 RESTART_DELAY = 5  # пауза перед перезапуском упавшего дочернего процесса, с
-
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS events (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    plate TEXT,
-    event_time TEXT,
-    camera_id TEXT,
-    photo TEXT,
-    confidence REAL,
-    direction TEXT,
-    raw_plate TEXT
-);
-CREATE INDEX IF NOT EXISTS ix_events_time ON events(event_time);
-CREATE INDEX IF NOT EXISTS ix_events_cam_time ON events(camera_id, event_time);
-"""
 
 # латинские двойники -> кириллица
 _LAT2CYR = str.maketrans("ABEKMHOPCTYX", "АВЕКМНОРСТУХ")
@@ -122,8 +108,7 @@ def open_db(url=None):
     conn = sqlite3.connect(path, timeout=30)
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
-    conn.executescript(SCHEMA)
-    conn.commit()
+    init_schema(conn)  # CREATE IF NOT EXISTS — совместимо с инициализацией бэкендом
     return conn
 
 
