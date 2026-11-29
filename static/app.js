@@ -172,7 +172,7 @@ function renderCams() {
   const pool = roleIds('pool'), a = roleIds('A'), b = roleIds('B');
   let ph;
   if (!S.camsLoaded && !pool.length) ph = '<div class="col-empty pool">Загрузка камер…</div>';
-  else if (!pool.length) ph = `<div class="col-empty pool">${allCamIds().length ? 'Все камеры назначены' : 'Камеры в базе не найдены'}</div>`;
+  else if (!pool.length) ph = `<div class="col-empty pool">${S.cameras.length || allCamIds().length ? 'Все камеры назначены' : 'Камеры не добавлены в cameras.json'}</div>`;
   else ph = pool.map(id => camItem(id, 'pool')).join('');
   $('#cams-pool').innerHTML = ph;
   $('#cams-a').innerHTML = a.length ? a.map(id => camItem(id, 'role')).join('') : '<div class="col-empty">Нет камер</div>';
