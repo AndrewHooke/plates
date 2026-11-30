@@ -59,6 +59,6 @@ def client(rec):
 @pytest.fixture
 def session(client):
     r = client.post("/api/session", json={"cameras_a": ["A1", "A2"], "cameras_b": ["B1"],
-                                          "lookback_minutes": 60, "history_days": 2})
+                                          "lookback_minutes": 60})
     assert r.status_code == 200
     return r.json()

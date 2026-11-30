@@ -24,21 +24,21 @@ journal(id INTEGER PK, source_event_id UNIQUE NULL, plate, camera_id, event_time
 Очистка (APScheduler раз в час + при старте): excluded и journal старше 30 дней.
 
 ## Константы / env
-MAX_LOOKBACK_MINUTES=28800 (20 дней, жёсткая константа), history_days 1..5, FUZZY_THRESHOLD=0.80, HISTORY_LIMIT=1000, POLL_INTERVAL_SECONDS=7 (5..10).
+MAX_LOOKBACK_MINUTES=28800 (20 дней, жёсткая константа), FUZZY_THRESHOLD=0.80, HISTORY_LIMIT=1000, POLL_INTERVAL_SECONDS=7 (5..10).
 Нормализация ГРЗ: strip, upper, убрать пробелы и '-', латинские двойники (ABEKMHOPCTYX) → кириллица. Применять и к данным из БД, и к вводу.
 Грязный номер: len<8 или '_' / '?' в номере или confidence<0.75 (confidence в 0..1; если >1 делим на 100).
 Статусы: green|yellow|red. Исключённые (excluded) → green. Точное совпадение с чёрным списком → red. Грязный + нечёткое ≥ порога (Levenshtein.normalized_similarity) → yellow с candidates. Иначе green.
 
 ## API (JSON). Ошибки: {"detail": "..."}; 409 — нет активной сессии; 503 — БД недоступна; 422 — валидация.
-GET  /api/config → {poll_interval_seconds, max_lookback_minutes:28800, history_days_options:[1,2,3,5], history_days_default:2, fuzzy_threshold, history_limit, expiry_days:20, cameras_configured: число камер в cameras.json}
+GET  /api/config → {poll_interval_seconds, max_lookback_minutes:28800, fuzzy_threshold, history_limit, expiry_days:20, cameras_configured: число камер в cameras.json}
 GET  /api/health → {ok, db: true|false}
 GET  /api/cameras?days=30 → [{id, name, host, last_seen, events_count}] — только камеры из cameras.json (без пароля); last_seen/events_count — по событиям за days, нет событий → null / 0; конфиг пуст → []
-POST /api/session {cameras_a[], cameras_b[], lookback_minutes 1..28800, history_days 1..5} → {session_id, status:"active"}  (A,B не пустые, не пересекаются и состоят только из камер из cameras.json — иначе 422; заменяет прежнюю)
+POST /api/session {cameras_a[], cameras_b[], lookback_minutes 1..28800} → {session_id, status:"active"}  (допустима одна пустая роль, но не обе; если А пуста — чёрный список строится по камерам, ранее бывшим в А; A,B не пересекаются и состоят только из камер из cameras.json — иначе 422; заменяет прежнюю)
 GET  /api/session/current → конфиг + created_at + active (404 если нет)
 DELETE /api/session → {status:"stopped"}
 GET  /api/blacklist → [{plate, camera_id, event_time, photo_url, event_id, days_remaining}]  (дедуп по номеру — самое свежее; без исключённых; окно = min(lookback, 20 дней); days_remaining = 20 - (now-event_time).days)
 POST /api/blacklist/exclude {plate} → {plate, excluded_at};  DELETE /api/blacklist/exclude/{plate};  GET /api/blacklist/excluded → [{plate, excluded_at, camera_id, event_time}]
-GET  /api/events/history?days=N (по умолчанию history_days сессии, ≤5) → события камер Б, новые сверху, LIMIT HISTORY_LIMIT; каждое проверяется и пишется в журнал
+GET  /api/events/history?limit=20&offset=0 → страница событий камер Б за 20 дней, новые сверху (кнопка «Загрузить далее» берёт следующий offset); каждое проверяется и пишется в журнал
 GET  /api/events/latest?since=ISO → события камер Б с event_time >= since (фронт дедуплицирует по id)
 GET  /api/events?camera_id=CAM-106 → журнал (локальный)
 Объект события: {id (journal), source_event_id, plate, camera_id, time (ISO), status, confidence, match:{matched_plate, matched_camera, matched_time, similarity, event_id, candidates:[{plate, camera_id, time, similarity, event_id}]}|null, manual, reviewed_by, reviewed_at, resolved:bool}

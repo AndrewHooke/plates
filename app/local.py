@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS session(
   id INTEGER PRIMARY KEY CHECK (id = 1), session_id TEXT NOT NULL, cameras_a TEXT NOT NULL,
   cameras_b TEXT NOT NULL, lookback_minutes INTEGER NOT NULL, history_days INTEGER NOT NULL,
   created_at TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS a_cameras(camera_id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS excluded(
   plate TEXT PRIMARY KEY, excluded_at TEXT NOT NULL, camera_id TEXT, event_time TEXT, event_id TEXT);
 CREATE TABLE IF NOT EXISTS journal(
@@ -68,17 +69,25 @@ def iso(s: str | None) -> str | None:
 def _session_dict(r) -> dict:
     return {"session_id": r["session_id"], "cameras_a": json.loads(r["cameras_a"]),
             "cameras_b": json.loads(r["cameras_b"]), "lookback_minutes": r["lookback_minutes"],
-            "history_days": r["history_days"], "created_at": iso(r["created_at"]),
+            "created_at": iso(r["created_at"]),
             "active": bool(r["active"])}
 
 
-def create_session(a, b, lookback, history_days) -> str:
+def create_session(a, b, lookback) -> str:
     sid = str(uuid.uuid4())
     with conn() as c:
         c.execute("DELETE FROM session")
-        c.execute("INSERT INTO session VALUES (1,?,?,?,?,?,?,1)",
-                  (sid, json.dumps(a), json.dumps(b), lookback, history_days, now_s()))
+        c.execute("INSERT INTO session VALUES (1,?,?,?,?,0,?,1)",
+                  (sid, json.dumps(a), json.dumps(b), lookback, now_s()))
+        for cam in a:
+            c.execute("INSERT OR IGNORE INTO a_cameras VALUES (?)", (cam,))
     return sid
+
+
+def known_a_cameras() -> list[str]:
+    """Камеры, когда-либо назначавшиеся в зону А (для проверки по старым событиям зоны А)."""
+    with conn() as c:
+        return [r[0] for r in c.execute("SELECT camera_id FROM a_cameras ORDER BY camera_id")]
 
 
 def get_session() -> dict | None:

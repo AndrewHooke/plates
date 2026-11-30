@@ -27,16 +27,15 @@ def test_no_session_409(client, rec):
 
 
 def test_session_validation(client):
-    base = {"cameras_a": ["A"], "cameras_b": ["B"], "lookback_minutes": 10, "history_days": 2}
-    assert client.post("/api/session", json={**base, "cameras_a": []}).status_code == 422
+    base = {"cameras_a": ["A"], "cameras_b": ["B"], "lookback_minutes": 10}
+    assert client.post("/api/session", json={**base, "cameras_a": [], "cameras_b": []}).status_code == 422
     assert client.post("/api/session", json={**base, "cameras_b": ["A"]}).status_code == 422
     assert client.post("/api/session", json={**base, "lookback_minutes": 28801}).status_code == 422
-    assert client.post("/api/session", json={**base, "history_days": 6}).status_code == 422
 
 
 def test_session_lifecycle(client, session):
     cur = client.get("/api/session/current").json()
-    assert cur["cameras_a"] == ["A1", "A2"] and cur["active"] and cur["history_days"] == 2
+    assert cur["cameras_a"] == ["A1", "A2"] and cur["active"]
     assert client.delete("/api/session").json() == {"status": "stopped"}
     assert client.get("/api/session/current").status_code == 404
 
@@ -88,18 +87,29 @@ def test_history_statuses_limit_and_journal(client, rec, session, monkeypatch):
     rec.add("А123ВС197", "B1", ago_min=4, conf=0.99)  # red
     rec.add("А123ВС19?", "B1", ago_min=3, conf=0.4)  # yellow
     rec.add("К999КК99", "B1", ago_min=2, conf=0.99)  # green
-    rec.add("К998КК99", "B1", ago_min=3 * 1440)  # старше 2 дней
+    rec.add("К998КК99", "B1", ago_min=3 * 1440)  # 3 дня назад — тоже в истории
     h = client.get("/api/events/history").json()
-    assert [e["status"] for e in h] == ["green", "yellow", "red"]  # новые сверху
+    assert [e["status"] for e in h] == ["green", "yellow", "red", "green"]  # новые сверху
     y = h[1]
     assert y["match"]["matched_plate"] == "А123ВС197" and y["match"]["candidates"] and not y["resolved"]
-    assert len(client.get("/api/events/history?days=5").json()) == 4
+    assert len(client.get("/api/events/history?limit=3").json()) == 3
+    assert len(client.get("/api/events/history?limit=3&offset=3").json()) == 1
     # повтор не плодит записи журнала
     client.get("/api/events/history")
     assert len(client.get("/api/events?camera_id=B1").json()) == 4
     assert client.get("/api/events?camera_id=ZZ").json() == []
     monkeypatch.setenv("HISTORY_LIMIT", "2")
-    assert len(client.get("/api/events/history?days=5").json()) == 2
+    assert len(client.get("/api/events/latest?since=2000-01-01T00:00:00").json()) == 2
+
+
+def test_session_single_role(client, rec):
+    rec.add("А123ВС197", "A1", ago_min=10)
+    # только Б: проверка по старым событиям зоны А (камера A1 ранее была в А)
+    assert client.post("/api/session", json={"cameras_a": ["A1"], "cameras_b": [], "lookback_minutes": 60}).status_code == 200
+    assert client.get("/api/events/history").json() == []
+    assert len(client.get("/api/blacklist").json()) == 1
+    assert client.post("/api/session", json={"cameras_a": [], "cameras_b": ["B1"], "lookback_minutes": 60}).status_code == 200
+    assert len(client.get("/api/blacklist").json()) == 1
 
 
 def test_latest_since(client, rec, session):

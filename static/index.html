@@ -92,20 +92,18 @@
             </div>
             <div class="slider-ends mono"><span>1 мин</span><span>20 дней</span></div>
             <div class="chips" id="range-presets"></div>
+            <div class="exactrow">
+              <span class="cap">Точно</span>
+              <label class="exact"><input type="number" id="range-d" class="stf-in mono" min="0" max="20" step="1" inputmode="numeric" aria-label="Дни"><span>дн</span></label>
+              <label class="exact"><input type="number" id="range-h" class="stf-in mono" min="0" max="23" step="1" inputmode="numeric" aria-label="Часы"><span>ч</span></label>
+              <label class="exact"><input type="number" id="range-m" class="stf-in mono" min="0" max="59" step="1" inputmode="numeric" aria-label="Минуты"><span>мин</span></label>
+            </div>
           </div>
 
-          <div class="pcard">
-            <div class="phead"><span class="pnum green">2</span><span class="cap">Параметр · камеры Б</span></div>
-            <h3 class="h3">Начальная загрузка истории</h3>
-            <p class="pdesc">Сколько дней событий на въездных камерах подтянуть при старте сессии — чтобы оператор сразу видел, что происходило до него. Диапазон: 1 — 5 дней.</p>
-            <div class="bigval mono" id="load-label">2 дня</div>
-            <div class="chips chips-load" id="load-presets"></div>
-          </div>
         </section>
 
         <section class="notes">
           <div class="note red"><i class="ti ti-alert-triangle"></i><span>Записи старше <span class="js-expiry">20</span> дней исключаются системой автоматически.</span></div>
-          <div class="note green"><i class="ti ti-history"></i><span>При старте подтянется <span id="note-load">2 дня</span> истории по камерам Б.</span></div>
         </section>
 
         <div class="launchbar">
@@ -137,6 +135,7 @@
           </div>
           <div id="banner-box"></div>
           <div id="cams-b-list" class="cams-b-list"></div>
+          <div class="loadmore-row"><button id="load-more" class="primary" hidden><i class="ti ti-chevrons-down"></i>Загрузить далее</button></div>
         </div>
 
         <!-- вкладка А -->

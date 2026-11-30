@@ -10,9 +10,6 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # Жёсткие системные константы (не настраиваются).
 MAX_LOOKBACK_MINUTES = 28800  # 20 дней — потолок жизни вируса АЧС вне носителя
 EXPIRY_DAYS = 20
-HISTORY_DAYS_OPTIONS = [1, 2, 3, 5]
-HISTORY_DAYS_DEFAULT = 2
-HISTORY_DAYS_MAX = 5
 RETENTION_DAYS = 30  # срок жизни локальных исключений и журнала
 DIRTY_CONFIDENCE = 0.75
 

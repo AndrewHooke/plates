@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from .. import cameras as cameras_cfg
 from .. import db, local, photos, service
-from ..config import (EXPIRY_DAYS, HISTORY_DAYS_DEFAULT, HISTORY_DAYS_MAX, HISTORY_DAYS_OPTIONS,
+from ..config import (EXPIRY_DAYS, 
                       MAX_LOOKBACK_MINUTES, get_settings)
 from ..plates import check_plate, normalize_plate
 
@@ -22,7 +22,6 @@ router = APIRouter(prefix="/api")
 def config():
     s = get_settings()
     return {"poll_interval_seconds": s.poll_interval_seconds, "max_lookback_minutes": MAX_LOOKBACK_MINUTES,
-            "history_days_options": HISTORY_DAYS_OPTIONS, "history_days_default": HISTORY_DAYS_DEFAULT,
             "fuzzy_threshold": s.fuzzy_threshold, "history_limit": s.history_limit,
             "expiry_days": EXPIRY_DAYS,
             "cameras_configured": len(cameras_cfg.configured())}
@@ -44,29 +43,27 @@ def cameras(days: int = Query(30, ge=1, le=3650)):
 
 # ---------- сессия ----------
 class SessionIn(BaseModel):
-    cameras_a: list[str]
-    cameras_b: list[str]
+    cameras_a: list[str] = []
+    cameras_b: list[str] = []
     lookback_minutes: int = Field(ge=1, le=MAX_LOOKBACK_MINUTES)
-    history_days: int = Field(default=HISTORY_DAYS_DEFAULT, ge=1, le=HISTORY_DAYS_MAX)
 
     @field_validator("cameras_a", "cameras_b")
     @classmethod
-    def _nonempty(cls, v):
-        v = list(dict.fromkeys(x for x in v if x))
-        if not v:
-            raise ValueError("список камер не должен быть пустым")
-        return v
+    def _dedup(cls, v):
+        return list(dict.fromkeys(x for x in v if x))
 
 
 @router.post("/session")
 def create_session(body: SessionIn):
+    if not body.cameras_a and not body.cameras_b:
+        raise HTTPException(422, "Назначьте хотя бы одну камеру в зону А или Б")
     if set(body.cameras_a) & set(body.cameras_b):
         raise HTTPException(422, "Камеры А и Б не должны пересекаться")
     known = set(cameras_cfg.configured_ids())
     unknown = [c for c in body.cameras_a + body.cameras_b if c not in known]
     if unknown:
         raise HTTPException(422, "Неизвестные камеры (нет в cameras.json): " + ", ".join(unknown))
-    sid = local.create_session(body.cameras_a, body.cameras_b, body.lookback_minutes, body.history_days)
+    sid = local.create_session(body.cameras_a, body.cameras_b, body.lookback_minutes)
     return {"session_id": sid, "status": "active"}
 
 
@@ -130,18 +127,18 @@ def excluded():
 
 # ---------- события ----------
 @router.get("/events/history")
-def history(days: Optional[int] = Query(None, ge=1, le=HISTORY_DAYS_MAX)):
+def history(limit: int = Query(20, ge=1, le=200), offset: int = Query(0, ge=0)):
+    """Страница истории камер Б (новые сверху) за окно хранения EXPIRY_DAYS."""
     session = service.require_session()
-    days = days or session["history_days"]
-    events = db.fetch_events(session["cameras_b"], datetime.now() - timedelta(days=days),
-                             strict=True, limit=get_settings().history_limit)
+    events = db.fetch_events(session["cameras_b"], datetime.now() - timedelta(days=EXPIRY_DAYS),
+                             strict=True, limit=limit, offset=offset)
     return service.check_events(events, session)
 
 
 @router.get("/events/latest")
 def latest(since: datetime):
     session = service.require_session()
-    since = max(since.replace(tzinfo=None), datetime.now() - timedelta(days=HISTORY_DAYS_MAX))
+    since = max(since.replace(tzinfo=None), datetime.now() - timedelta(days=EXPIRY_DAYS))
     events = db.fetch_events(session["cameras_b"], since, limit=get_settings().history_limit)
     return service.check_events(events, session)
 

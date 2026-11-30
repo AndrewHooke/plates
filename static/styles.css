@@ -133,7 +133,7 @@ main{ flex:1; overflow-y:auto; min-height:0; }
 .col-empty{ text-align:center; padding:24px 8px; color:var(--text-tertiary); font-size:12px; line-height:1.5; }
 .colscroll:not(.x) > .col-empty.pool{ padding:20px 8px; }
 
-.params, .notes{ display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:20px; align-items:start; }
+.params, .notes{ display:grid; grid-template-columns:minmax(0,1fr); gap:20px; align-items:start; }
 .pcard{ background:var(--bg-card); border:1px solid var(--border); border-radius:14px; padding:20px; display:flex; flex-direction:column; }
 .phead{ display:flex; align-items:center; gap:9px; }
 .pnum{ display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; border-radius:7px; font-size:13px; font-weight:700; flex:none; }
@@ -303,3 +303,8 @@ main{ flex:1; overflow-y:auto; min-height:0; }
   .topbar{ padding:0 14px; gap:10px; }
   .setup, .monitor{ padding:16px; }
 }
+
+.exactrow{ display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin-top:18px; }
+.exact{ display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--text-secondary); }
+.exact input{ width:68px; padding:8px 10px; text-align:center; }
+.loadmore-row{ display:flex; justify-content:center; margin:16px 0 4px; }

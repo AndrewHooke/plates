@@ -130,7 +130,7 @@ def list_cameras(days: int) -> list[dict]:
 
 
 def fetch_events(cameras: list[str], since: datetime, *, strict: bool = False,
-                 limit: int | None = None) -> list[dict]:
+                 limit: int | None = None, offset: int = 0) -> list[dict]:
     """События камер с event_time > since (strict) или >= since, новые сверху."""
     allowed = set(cameras_cfg.configured_ids())
     cameras = [c for c in cameras if c in allowed]  # события камер вне cameras.json не показываем
@@ -145,6 +145,9 @@ def fetch_events(cameras: list[str], since: datetime, *, strict: bool = False,
     if limit:
         sql += " LIMIT :lim"
         params["lim"] = int(limit)
+        if offset:
+            sql += " OFFSET :off"
+            params["off"] = int(offset)
     return [_row(r) for r in _run(sql, params, ["cams"])]
 
 

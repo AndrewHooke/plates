@@ -42,11 +42,11 @@ const PRESETS = [
 ];
 const S = {
   view: 'setup', tab: 'b',
-  config: { poll_interval_seconds: 7, max_lookback_minutes: 28800, history_days_options: [1, 2, 3, 5], history_days_default: 2, expiry_days: 20 },
+  config: { poll_interval_seconds: 7, max_lookback_minutes: 28800, expiry_days: 20 },
   cameras: [], camsLoaded: false, roles: {},
-  rangeP: 815, loadDays: 2,
+  rangeP: 815, exact: null,
   session: null, launching: false,
-  events: new Map(), since: null, historyLoaded: false, loadingHistory: false,
+  events: new Map(), since: null, historyLoaded: false, loadingHistory: false, histOffset: 0, histMore: false,
   collapsed: {}, photoOpen: {}, busy: {}, flash: new Set(),
   bl: [], excluded: [], blLoaded: false, blFlash: new Set(), filter: '',
   banner: null,
@@ -131,6 +131,7 @@ const slider = $('#range-slider');
 const fromP = p => Math.max(1, Math.round(Math.exp(Math.log(28800) * p / 1000)));
 const pFromMin = m => Math.round(1000 * Math.log(m) / Math.log(28800));
 function minutes() {
+  if (S.exact) return S.exact;
   const raw = fromP(S.rangeP);
   for (const p of STOPS) if (Math.abs(raw - p) / p < 0.04) return p;
   return raw;
@@ -180,35 +181,48 @@ function renderCams() {
   $('#avail-count').textContent = `${pool.length} ${plural(pool.length, 'камера', 'камеры', 'камер')}`;
   renderSummary();
 }
-function loadLabel() { return pDays(S.loadDays); }
 function renderSummary() {
   const a = roleIds('A').length, b = roleIds('B').length;
-  $('#summary').textContent = `${a} ${plural(a, 'камера', 'камеры', 'камер')} А · ${b} ${plural(b, 'камера', 'камеры', 'камер')} Б · окно ${fmtShort(minutes())} · история ${loadLabel()}`;
-  $('#launch-btn').classList.toggle('disabled', a < 1 || b < 1 || S.launching);
-  $('#note-load').textContent = loadLabel();
+  $('#summary').textContent = `${a} ${plural(a, 'камера', 'камеры', 'камер')} А · ${b} ${plural(b, 'камера', 'камеры', 'камер')} Б · окно ${fmtShort(minutes())}`;
+  $('#launch-btn').classList.toggle('disabled', a + b < 1 || S.launching);
 }
+const rd = $('#range-d'), rh = $('#range-h'), rm = $('#range-m');
 function renderRange() {
   const min = minutes();
+  if (![rd, rh, rm].includes(document.activeElement)) {
+    rd.value = Math.floor(min / 1440); rh.value = Math.floor((min % 1440) / 60); rm.value = min % 60;
+  }
   $('#range-label').textContent = fmtRange(min);
   const pct = (S.rangeP / 10).toFixed(1);
   slider.style.background = `linear-gradient(90deg, var(--accent-red) 0%, var(--accent-red) ${pct}%, var(--bg-surface) ${pct}%, var(--bg-surface) 100%)`;
-  $$('#range-presets .chip').forEach(c => c.classList.toggle('on', Math.abs(pFromMin(+c.dataset.m) - S.rangeP) <= 4));
+  $$('#range-presets .chip').forEach(c => c.classList.toggle('on', +c.dataset.m === min));
   renderSummary();
 }
+function setExact(total) {
+  total = Math.min(28800, Math.max(1, Math.round(total) || 1));
+  S.exact = total; S.rangeP = Math.min(1000, Math.max(0, pFromMin(total)));
+  slider.value = String(S.rangeP);
+  renderRange();
+}
+function onExactInput() {
+  const n = el => Math.max(0, parseInt(el.value, 10) || 0);
+  setExact(n(rd) * 1440 + n(rh) * 60 + n(rm));
+}
+[rd, rh, rm].forEach(el => {
+  el.addEventListener('input', onExactInput);
+  el.addEventListener('change', () => {
+    onExactInput();
+    rd.value = Math.floor(S.exact / 1440); rh.value = Math.floor((S.exact % 1440) / 60); rm.value = S.exact % 60;
+  });
+});
 function setRangeP(p, syncSlider) {
+  S.exact = null;
   S.rangeP = Math.min(1000, Math.max(0, p));
   if (syncSlider) slider.value = String(S.rangeP);
   renderRange();
 }
-function renderLoad() {
-  $('#load-label').textContent = loadLabel();
-  $$('#load-presets .chip').forEach(c => c.classList.toggle('on', +c.dataset.d === S.loadDays));
-  renderSummary();
-}
 function buildChips() {
   $('#range-presets').innerHTML = PRESETS.map(p => `<button class="chip" data-m="${p.m}">${esc(p.label)}</button>`).join('');
-  const opts = (S.config.history_days_options && S.config.history_days_options.length ? S.config.history_days_options : [1, 2, 3, 5]);
-  $('#load-presets').innerHTML = opts.map(d => `<button class="chip g" data-d="${+d}">${pDays(+d)}</button>`).join('');
 }
 
 slider.addEventListener('input', () => setRangeP(Number(slider.value), false));
@@ -222,10 +236,6 @@ $('#range-dec').addEventListener('click', () => {
 $('#range-inc').addEventListener('click', () => {
   const cur = minutes(), higher = STOPS.filter(x => x > cur);
   setRangeP(pFromMin(higher.length ? higher[0] : 28800), true);
-});
-$('#load-presets').addEventListener('click', e => {
-  const c = e.target.closest('.chip'); if (!c) return;
-  S.loadDays = +c.dataset.d; renderLoad();
 });
 $('#v-setup').addEventListener('click', e => {
   const b = e.target.closest('[data-act]'); if (!b) return;
@@ -291,7 +301,7 @@ async function launch() {
   const a = roleIds('A'), b = roleIds('B');
   if (S.launching || a.length < 1 || b.length < 1) return;
   S.launching = true; $('#launch-btn').classList.add('busy'); renderSummary();
-  const body = { cameras_a: a, cameras_b: b, lookback_minutes: minutes(), history_days: S.loadDays };
+  const body = { cameras_a: a, cameras_b: b, lookback_minutes: minutes() };
   try {
     const r = await api('POST', '/api/session', body);
     clrErr('action');
@@ -335,9 +345,8 @@ function applySessionToSetup(s) {
   S.roles = {};
   (s.cameras_a || []).forEach(id => { S.roles[id] = 'A'; });
   (s.cameras_b || []).forEach(id => { S.roles[id] = 'B'; });
-  if (s.lookback_minutes) { S.rangeP = pFromMin(Math.min(28800, Math.max(1, s.lookback_minutes))); slider.value = String(S.rangeP); }
-  if (s.history_days) S.loadDays = s.history_days;
-  renderRange(); renderLoad(); renderCams();
+  if (s.lookback_minutes) setExact(s.lookback_minutes);
+  renderRange(); renderCams();
 }
 
 /* ================= мониторинг: камеры Б ================= */
@@ -416,6 +425,12 @@ function renderCamsB() {
   if (S.loadingHistory && !S.historyLoaded) {
     setHTML(box, '<div class="loading"><i class="ti ti-loader-2"></i>Загрузка истории…</div>'); return;
   }
+  const lm = $('#load-more');
+  lm.hidden = !(S.histMore && S.historyLoaded);
+  lm.disabled = S.loadingHistory;
+  if (!S.session.cameras_b.length) {
+    setHTML(box, '<div class="ev-empty">Камеры Б не назначены — сессия накапливает базу зоны А.</div>'); return;
+  }
   const evs = sortedEvents();
   const html = S.session.cameras_b.map(id => {
     const list = evs.filter(e => e.camera_id === id);
@@ -437,6 +452,7 @@ function renderCamsB() {
   setHTML(box, html);
 }
 
+$('#load-more').addEventListener('click', () => { if (!S.loadingHistory) loadHistory(); });
 $('#cams-b-list').addEventListener('click', e => {
   const b = e.target.closest('[data-act]'); if (!b) return;
   const act = b.dataset.act;
@@ -547,17 +563,21 @@ function mergeEvents(list, notify) {
       detail: [m.matched_camera, m.matched_time ? fmtTime(m.matched_time) : ''].filter(Boolean).join(' · ') });
   }
 }
+const HIST_PAGE = 20;
 async function loadHistory() {
   const g = gen, s = S.session;
   if (!s) return;
   S.loadingHistory = true; renderCamsB();
   try {
-    const arr = await api('GET', '/api/events/history?days=' + encodeURIComponent(s.history_days));
+    const arr = await api('GET', `/api/events/history?limit=${HIST_PAGE}&offset=${S.histOffset}`);
     if (g !== gen) return;
     clrErr('history');
-    mergeEvents(arr, false);
+    const list = Array.isArray(arr) ? arr : [];
+    mergeEvents(list, false);
+    S.histOffset += list.length;
+    S.histMore = list.length >= HIST_PAGE;
     S.historyLoaded = true;
-    if (!S.since) { const d = new Date(Date.now() - s.history_days * 86400000); S.since = isoLocal(d); }
+    if (!S.since) S.since = isoLocal(new Date(Date.now() - (S.config.expiry_days || 20) * 86400000));
   } catch (e) {
     if (g !== gen) return;
     if (!sessionLost(e)) setErr('history', e, loadHistory);
@@ -597,7 +617,7 @@ function scheduleTick() {
 function startMonitor() {
   stopMonitor();
   gen++;
-  S.events = new Map(); S.since = null; S.historyLoaded = false; S.loadingHistory = false;
+  S.events = new Map(); S.since = null; S.historyLoaded = false; S.loadingHistory = false; S.histOffset = 0; S.histMore = false;
   S.collapsed = {}; S.photoOpen = {}; S.busy = {}; S.flash = new Set();
   S.bl = []; S.excluded = []; S.blLoaded = false; S.banner = null;
   renderBanner(); renderChrome(); renderCamsB(); renderBlacklist();
@@ -612,7 +632,7 @@ function stopMonitor() {
   gen++;
   clearTimeout(pollTimer); pollTimer = null; polling = false;
   clearTimeout(bannerTimer);
-  S.banner = null; S.events = new Map(); S.bl = []; S.excluded = []; S.blLoaded = false; S.historyLoaded = false; S.loadingHistory = false;
+  S.banner = null; S.events = new Map(); S.bl = []; S.excluded = []; S.blLoaded = false; S.historyLoaded = false; S.loadingHistory = false; S.histOffset = 0; S.histMore = false;
   renderBanner(); renderCamsB(); renderBlacklist();
 }
 
@@ -715,7 +735,6 @@ async function boot() {
   let failed = null;
   if (cfg.status === 'fulfilled' && cfg.value) {
     Object.assign(S.config, cfg.value);
-    if (!S.session) S.loadDays = S.config.history_days_default || 2;
   } else if (cfg.status === 'rejected') failed = cfg.reason;
   buildChips();
   if (cams.status === 'fulfilled') { S.cameras = Array.isArray(cams.value) ? cams.value : []; S.camsLoaded = true; }
@@ -733,7 +752,7 @@ async function boot() {
     startMonitor();
     go('monitor', 'b');
   } else if (!S.session) {
-    renderLoad(); renderRange();
+    renderRange();
   }
   renderCams();
 }
@@ -744,7 +763,7 @@ function init() {
   tick(); setInterval(tick, 1000);
   buildChips();
   slider.value = String(S.rangeP);
-  renderRange(); renderLoad(); renderCams(); renderChrome(); renderBlacklist();
+  renderRange(); renderCams(); renderChrome(); renderBlacklist();
   boot();
 }
 init();
