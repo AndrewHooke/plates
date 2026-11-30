@@ -299,7 +299,7 @@ async function loadCameras(silent) {
 
 async function launch() {
   const a = roleIds('A'), b = roleIds('B');
-  if (S.launching || a.length < 1 || b.length < 1) return;
+  if (S.launching || a.length + b.length < 1) return;
   S.launching = true; $('#launch-btn').classList.add('busy'); renderSummary();
   const body = { cameras_a: a, cameras_b: b, lookback_minutes: minutes() };
   try {
