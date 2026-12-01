@@ -56,13 +56,14 @@ def check_events(events: list[dict], session: dict) -> list[dict]:
     for e in events:
         key = str(e["id"])
         if key in existing:
-            out.append(existing[key])
+            out.append({**existing[key], "photo_url": photo_url(e)})
             continue
         if blacklist is None:
             blacklist = load_blacklist(session, excluded)
         conf = normalize_confidence(e["confidence"])
         plate = normalize_plate(e["plate"])
         res = check_plate(plate, blacklist, excluded, conf, thr)
-        out.append(local.journal_add(plate, e["camera_id"], e["event_time"], res["status"],
-                                     res["match"], conf, source_event_id=e["id"]))
+        out.append({**local.journal_add(plate, e["camera_id"], e["event_time"], res["status"],
+                                        res["match"], conf, source_event_id=e["id"]),
+                    "photo_url": photo_url(e)})
     return out

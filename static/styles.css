@@ -333,3 +333,5 @@ main{ flex:1; overflow-y:auto; min-height:0; }
 .wrow a{ color:var(--accent-blue); margin-left:8px; }
 .wempty{ padding:18px 16px; color:var(--text-tertiary); font-size:13px; }
 @media (max-width:900px){ .watch-grid, .wcols{ grid-template-columns:minmax(0,1fr); } }
+
+.blphoto{ padding:0 18px 14px; border-top:none; }

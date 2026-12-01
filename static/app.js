@@ -48,7 +48,7 @@ const S = {
   session: null, launching: false,
   events: new Map(), since: null, historyLoaded: false, loadingHistory: false, histOffset: 0, histMore: false,
   collapsed: {}, photoOpen: {}, busy: {}, flash: new Set(),
-  bl: [], excluded: [], blLoaded: false, blFlash: new Set(), filter: '',
+  blPhoto: {}, bl: [], excluded: [], blLoaded: false, blFlash: new Set(), filter: '',
   banner: null,
 };
 let gen = 0;            // «поколение» сессии: отбрасываем устаревшие ответы
@@ -394,7 +394,10 @@ function evHTML(ev) {
   const detail = evDetail(ev);
   const showDetail = !!detail && (st === 'red' || ev.resolved || st === 'yellow');
   const showActions = st === 'yellow' && !ev.resolved;
-  const open = !!S.photoOpen[ev.id] && showActions;
+  const gateSrc = ev.photo_url || (showActions && ev.source_event_id != null ? photoUrl(ev.source_event_id) : null);
+  const hasPhoto = !!gateSrc;
+  const open = !!S.photoOpen[ev.id] && hasPhoto;
+  const photoBtn = hasPhoto ? `<button class="abtn" data-act="photo" data-ev="${esc(ev.id)}" title="Показать фото"><i class="ti ti-photo"></i>${open ? 'Скрыть фото' : 'Показать фото'}</button>` : '';
   const busy = S.busy[ev.id] ? ' disabled' : '';
   const id = esc(ev.id);
   let h = `<div class="ev${S.flash.has(ev.id) ? ' flash' : ''}" data-ev="${id}"><div class="evmain">` +
@@ -402,17 +405,17 @@ function evHTML(ev) {
     `<span class="stat-pill ${st}">${STATUS[st].label}</span></div>`;
   if (showDetail) h += `<div class="evdetail"><i class="ti ti-info-circle"></i>${esc(detail)}</div>`;
   if (showActions) {
-    h += `<div class="evacts"><button class="abtn" data-act="photo" data-ev="${id}" title="Показать фото"><i class="ti ti-photo"></i>${open ? 'Скрыть фото' : 'Показать фото'}</button>` +
+    h += `<div class="evacts">${photoBtn}` +
       `<button class="abtn g" data-act="resolve" data-v="green" data-ev="${id}" title="Чисто"${busy}><i class="ti ti-check"></i>Чисто → Зелёный</button>` +
       `<button class="abtn r" data-act="resolve" data-v="red" data-ev="${id}" title="Опасно"${busy}><i class="ti ti-x"></i>Опасно → Красный</button></div>`;
   }
+  if (!showActions && hasPhoto) h += `<div class="evacts">${photoBtn}</div>`;
   if (open) {
     const c = candList(ev.match)[0];
     const dbId = c && c.event_id != null ? c.event_id : (ev.match && ev.match.event_id != null ? ev.match.event_id : null);
-    h += '<div class="photos">' +
-      phBox(ev.source_event_id != null ? photoUrl(ev.source_event_id) : null, 'camera', 'фото с ворот') +
-      phBox(dbId != null ? photoUrl(dbId) : null, 'database', 'фото из БД') +
-      `<div class="phinfo"><span class="cap">Сопоставление</span><span>${esc(detail)}</span></div></div>`;
+    h += '<div class="photos">' + phBox(gateSrc, 'camera', 'фото с ворот') +
+      (ev.match ? phBox(dbId != null ? photoUrl(dbId) : null, 'database', 'фото из БД') : '') +
+      (detail ? `<div class="phinfo"><span class="cap">Сопоставление</span><span>${esc(detail)}</span></div>` : '') + '</div>';
   }
   if (ev.resolved) h += '<div class="resolved"><i class="ti ti-circle-check-filled"></i>Проверено вручную</div>';
   return h + '</div>';
@@ -679,11 +682,14 @@ function renderBlacklist() {
   setHTML($('#bl-rows'), rows.map(r => {
     const d = Number(r.days_remaining);
     const busy = S.busy['x' + r.plate] ? ' disabled' : '';
+    const op = !!S.blPhoto[r.plate] && !!r.photo_url;
     return `<div class="trow${S.blFlash.has(r.plate) ? ' flash' : ''}">` +
       `<span class="plate">${esc(r.plate)}</span><span class="tcam">${esc(r.camera_id)}</span>` +
       `<span class="r ttime">${esc(fmtTime(r.event_time))}</span>` +
       `<span class="r"><span class="remain${remainClass(d)}">${isNaN(d) ? '—' : pDays(d)}</span></span>` +
-      `<span class="r"><button class="delbtn" data-act="del" data-plate="${esc(r.plate)}" title="Удалить из списка" aria-label="Удалить"${busy}><i class="ti ti-trash"></i>Удалить</button></span></div>`;
+      `<span class="r">${r.photo_url ? `<button class="abtn" data-act="blphoto" data-plate="${esc(r.plate)}" title="Фото"><i class="ti ti-photo"></i>${op ? 'Скрыть' : 'Фото'}</button> ` : ''}` +
+      `<button class="delbtn" data-act="del" data-plate="${esc(r.plate)}" title="Удалить из списка" aria-label="Удалить"${busy}><i class="ti ti-trash"></i>Удалить</button></span></div>` +
+      (op ? `<div class="blphoto">${phBox(r.photo_url, 'camera', 'фото с камеры А')}</div>` : '');
   }).join(''));
   const empty = $('#bl-empty');
   empty.hidden = rows.length > 0;
@@ -722,6 +728,7 @@ async function blAction(plate, kind) {
 }
 $('#tab-a').addEventListener('click', e => {
   const b = e.target.closest('[data-act]'); if (!b) return;
+  if (b.dataset.act === 'blphoto') { S.blPhoto[b.dataset.plate] = !S.blPhoto[b.dataset.plate]; renderBlacklist(); return; }
   if (b.dataset.act === 'del' || b.dataset.act === 'restore') blAction(b.dataset.plate, b.dataset.act);
 });
 const filterInput = $('#filter-input');

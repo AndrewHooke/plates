@@ -294,3 +294,13 @@ def test_group_fixed_at_recognition_time(client, rec):
     rec.add("C333CC77", "A1", ago_min=0)  # после переезда: это уже запись группы Б
     assert [e["plate"] for e in client.get("/api/blacklist").json()] == ["A111AA77"]
     assert [e["plate"] for e in client.get("/api/events/history").json()] == ["C333CC77"]
+
+
+def test_monitor_events_carry_photo_url(client, rec, session):
+    i = rec.add("K111KK99", "B1", ago_min=1, conf=0.9, pic="x_0.jpg")
+    rec.add("K222KK99", "B1", ago_min=2, conf=0.9)
+    h = {e["plate"]: e for e in client.get("/api/events/history").json()}
+    assert h["K111KK99"]["photo_url"] == f"/api/photo/{i}/image?n=0"
+    assert h["K222KK99"]["photo_url"] is None
+    again = {e["plate"]: e for e in client.get("/api/events/history").json()}  # из журнала
+    assert again["K111KK99"]["photo_url"] == f"/api/photo/{i}/image?n=0"
