@@ -10,9 +10,9 @@ from app.cameras import Camera  # noqa: E402
 
 
 def test_normalize():
-    assert ingest.normalize_plate(" a 123-bc 197 ") == "А123ВС197"
+    assert ingest.normalize_plate(" a 123-bc 197 ") == "A123BC197"
     assert ingest.normalize_plate(None) == ""
-    assert ingest.normalize_plate("А12_ВС197") == "А12_ВС197"
+    assert ingest.normalize_plate("A12_BC197") == "A12_BC197"
 
 
 def test_time_naive():
@@ -45,7 +45,7 @@ def test_event_to_row():
     ev = {"plate": "a123bc197", "event_time": "2025-06-18T10:00:05", "direction": "forward",
           "confidence": "91", "stamp": "20250618_100005_000001", "received_at": "2025-06-18T10:00:06"}
     row = ingest.event_to_row(ev, "CAM-1")
-    assert row["plate"] == "А123ВС197" and row["raw_plate"] == "a123bc197"
+    assert row["plate"] == "A123BC197" and row["raw_plate"] == "a123bc197"
     assert row["photo"] == "20250618_100005_000001_0.jpg" and row["confidence"] == 0.91
     assert ingest.event_to_row({"plate": "unknown"}, "C") is None
     assert ingest.event_to_row({"plate": "  "}, "C") is None

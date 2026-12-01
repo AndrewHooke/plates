@@ -25,7 +25,7 @@ journal(id INTEGER PK, source_event_id UNIQUE NULL, plate, camera_id, event_time
 
 ## Константы / env
 MAX_LOOKBACK_MINUTES=28800 (20 дней, жёсткая константа), FUZZY_THRESHOLD=0.80, HISTORY_LIMIT=1000, POLL_INTERVAL_SECONDS=7 (5..10).
-Нормализация ГРЗ: strip, upper, убрать пробелы и '-', латинские двойники (ABEKMHOPCTYX) → кириллица. Применять и к данным из БД, и к вводу.
+Нормализация ГРЗ: strip, upper, убрать пробелы и '-', кириллические двойники (АВЕКМНОРСТУХ) → латиница (камера отдаёт номера латиницей). Применять и к данным из БД, и к вводу.
 Грязный номер: len<8 или '_' / '?' в номере или confidence<0.75 (confidence в 0..1; если >1 делим на 100).
 Статусы: green|yellow|red. Исключённые (excluded) → green. Точное совпадение с чёрным списком → red. Грязный + нечёткое ≥ порога (Levenshtein.normalized_similarity) → yellow с candidates. Иначе green.
 

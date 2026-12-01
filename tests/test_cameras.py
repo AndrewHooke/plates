@@ -55,9 +55,9 @@ def test_example_file_is_valid():
 
 
 def test_api_cameras_only_configured(client, rec):
-    rec.add("А111АА77", "A1")
-    rec.add("А112АА77", "A1")
-    rec.add("А999АА77", "GHOST")  # камеры нет в конфиге
+    rec.add("A111AA77", "A1")
+    rec.add("A112AA77", "A1")
+    rec.add("A999AA77", "GHOST")  # камеры нет в конфиге
     cams = client.get("/api/cameras?days=5").json()
     assert [c["id"] for c in cams] == ["A1", "A2", "B1", "B2"]
     a1 = cams[0]
@@ -75,10 +75,10 @@ def test_session_rejects_unknown_camera(client):
 
 
 def test_unconfigured_events_hidden(client, rec, session):
-    rec.add("А123ВС197", "A1")
-    rec.add("А123ВС197", "GHOST")
-    rec.add("К777КК77", "B1")
-    rec.add("К888КК77", "GHOST")
+    rec.add("A123BC197", "A1")
+    rec.add("A123BC197", "GHOST")
+    rec.add("K777KK77", "B1")
+    rec.add("K888KK77", "GHOST")
     bl = client.get("/api/blacklist").json()
     assert [e["camera_id"] for e in bl] == ["A1"]
     h = client.get("/api/events/history").json()

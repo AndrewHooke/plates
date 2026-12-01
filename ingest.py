@@ -26,16 +26,16 @@ DB_URL = os.environ.get("RECOGNITION_DB_URL", "sqlite:///data/recognition.db")
 PHOTO_DIR = os.environ.get("PHOTO_DIR", "data/photos")
 RESTART_DELAY = 5  # пауза перед перезапуском упавшего дочернего процесса, с
 
-# латинские двойники -> кириллица
-_LAT2CYR = str.maketrans("ABEKMHOPCTYX", "АВЕКМНОРСТУХ")
+# кириллические двойники -> латиница (камера отдаёт номера латиницей)
+_CYR2LAT = str.maketrans("АВЕКМНОРСТУХ", "ABEKMHOPCTYX")
 
 
 def normalize_plate(raw):
-    """strip, upper, без пробелов и '-', латинские двойники -> кириллица."""
+    """strip, upper, без пробелов и '-', кириллические двойники -> латиница."""
     if raw is None:
         return ""
     s = re.sub(r"[\s\-]+", "", str(raw).strip().upper())
-    return s.translate(_LAT2CYR)
+    return s.translate(_CYR2LAT)
 
 
 def parse_event_time(value, received_at=None):

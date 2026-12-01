@@ -11,9 +11,9 @@ def test_config_and_health(client, rec):
 
 
 def test_cameras(client, rec):
-    rec.add("А111АА77", "A1")
-    rec.add("А112АА77", "A1")
-    rec.add("А113АА77", "B1")
+    rec.add("A111AA77", "A1")
+    rec.add("A112AA77", "A1")
+    rec.add("A113AA77", "B1")
     cams = {x["id"]: x for x in client.get("/api/cameras?days=5").json()}
     assert cams["A1"]["events_count"] == 2 and cams["A1"]["name"] == "Зона А"
 
@@ -22,7 +22,7 @@ def test_no_session_409(client, rec):
     for m, u in [("get", "/api/blacklist"), ("get", "/api/events/history"),
                  ("get", "/api/events/latest?since=2025-01-01T00:00:00")]:
         assert getattr(client, m)(u).status_code == 409
-    assert client.post("/api/check", json={"plate": "А123ВС197"}).status_code == 409
+    assert client.post("/api/check", json={"plate": "A123BC197"}).status_code == 409
     assert client.get("/api/session/current").status_code == 404
 
 
@@ -41,22 +41,22 @@ def test_session_lifecycle(client, session):
 
 
 def test_blacklist_window_and_dedupe(client, rec, session):
-    rec.add("А123ВС197", "A1", ago_min=30)
+    rec.add("A123BC197", "A1", ago_min=30)
     new = rec.add("а123вс197", "A2", ago_min=5)  # латиница, дубль — свежее
-    rec.add("В456КМ797", "A1", ago_min=120)  # вне lookback=60
-    rec.add("Е777КХ77", "B1", ago_min=5)  # камера Б
+    rec.add("B456KM797", "A1", ago_min=120)  # вне lookback=60
+    rec.add("E777KX77", "B1", ago_min=5)  # камера Б
     bl = client.get("/api/blacklist").json()
-    assert [b["plate"] for b in bl] == ["А123ВС197"]
+    assert [b["plate"] for b in bl] == ["A123BC197"]
     assert bl[0]["event_id"] == new and bl[0]["camera_id"] == "A2" and bl[0]["days_remaining"] == 20
 
 
 def test_20_day_ceiling(client, rec):
     client.post("/api/session", json={"cameras_a": ["A1"], "cameras_b": ["B1"],
                                       "lookback_minutes": 28800})
-    rec.add("А111АА77", "A1", ago_min=19 * 1440)
-    rec.add("А222АА77", "A1", ago_min=21 * 1440)
+    rec.add("A111AA77", "A1", ago_min=19 * 1440)
+    rec.add("A222AA77", "A1", ago_min=21 * 1440)
     bl = client.get("/api/blacklist").json()
-    assert [b["plate"] for b in bl] == ["А111АА77"] and bl[0]["days_remaining"] == 1
+    assert [b["plate"] for b in bl] == ["A111AA77"] and bl[0]["days_remaining"] == 1
 
 
 def test_ceiling_applies_with_db_beyond(rec):
@@ -67,31 +67,31 @@ def test_ceiling_applies_with_db_beyond(rec):
 
 
 def test_exclude_restore(client, rec, session):
-    rec.add("А123ВС197", "A1")
-    assert client.post("/api/blacklist/exclude", json={"plate": "a123bc 197"}).json()["plate"] == "А123ВС197"
+    rec.add("A123BC197", "A1")
+    assert client.post("/api/blacklist/exclude", json={"plate": "a123bc 197"}).json()["plate"] == "A123BC197"
     assert client.get("/api/blacklist").json() == []
     ex = client.get("/api/blacklist/excluded").json()
-    assert ex[0]["plate"] == "А123ВС197" and ex[0]["camera_id"] == "A1"
+    assert ex[0]["plate"] == "A123BC197" and ex[0]["camera_id"] == "A1"
     # исключённый номер на камере Б -> green
-    rec.add("А123ВС197", "B1")
+    rec.add("A123BC197", "B1")
     h = client.get("/api/events/history").json()
     assert h[0]["status"] == "green"
     assert client.delete("/api/blacklist/exclude/А123ВС197").status_code == 200
     assert len(client.get("/api/blacklist").json()) == 1
-    assert client.post("/api/check", json={"plate": "А123ВС197"}).json()["status"] == "red"
+    assert client.post("/api/check", json={"plate": "A123BC197"}).json()["status"] == "red"
     assert client.delete("/api/blacklist/exclude/А123ВС197").status_code == 404
 
 
 def test_history_statuses_limit_and_journal(client, rec, session, monkeypatch):
-    rec.add("А123ВС197", "A1", ago_min=10)
-    rec.add("А123ВС197", "B1", ago_min=4, conf=0.99)  # red
-    rec.add("А123ВС19?", "B1", ago_min=3, conf=0.4)  # yellow
-    rec.add("К999КК99", "B1", ago_min=2, conf=0.99)  # green
-    rec.add("К998КК99", "B1", ago_min=3 * 1440)  # 3 дня назад — тоже в истории
+    rec.add("A123BC197", "A1", ago_min=10)
+    rec.add("A123BC197", "B1", ago_min=4, conf=0.99)  # red
+    rec.add("A123BC19?", "B1", ago_min=3, conf=0.4)  # yellow
+    rec.add("K999KK99", "B1", ago_min=2, conf=0.99)  # green
+    rec.add("K998KK99", "B1", ago_min=3 * 1440)  # 3 дня назад — тоже в истории
     h = client.get("/api/events/history").json()
     assert [e["status"] for e in h] == ["green", "yellow", "red", "green"]  # новые сверху
     y = h[1]
-    assert y["match"]["matched_plate"] == "А123ВС197" and y["match"]["candidates"] and not y["resolved"]
+    assert y["match"]["matched_plate"] == "A123BC197" and y["match"]["candidates"] and not y["resolved"]
     assert len(client.get("/api/events/history?limit=3").json()) == 3
     assert len(client.get("/api/events/history?limit=3&offset=3").json()) == 1
     # повтор не плодит записи журнала
@@ -103,7 +103,7 @@ def test_history_statuses_limit_and_journal(client, rec, session, monkeypatch):
 
 
 def test_session_single_role(client, rec):
-    rec.add("А123ВС197", "A1", ago_min=10)
+    rec.add("A123BC197", "A1", ago_min=10)
     # только Б: проверка по старым событиям зоны А (камера A1 ранее была в А)
     assert client.post("/api/session", json={"cameras_a": ["A1"], "cameras_b": [], "lookback_minutes": 60}).status_code == 200
     assert client.get("/api/events/history").json() == []
@@ -113,18 +113,18 @@ def test_session_single_role(client, rec):
 
 
 def test_latest_since(client, rec, session):
-    rec.add("К111КК99", "B1", ago_min=30, conf=0.9)
-    rec.add("К222КК99", "B1", ago_min=1, conf=0.9)
+    rec.add("K111KK99", "B1", ago_min=30, conf=0.9)
+    rec.add("K222KK99", "B1", ago_min=1, conf=0.9)
     since = (datetime.now() - timedelta(minutes=10)).strftime("%Y-%m-%dT%H:%M:%S")
     r = client.get("/api/events/latest", params={"since": since}).json()
-    assert [e["plate"] for e in r] == ["К222КК99"]
+    assert [e["plate"] for e in r] == ["K222KK99"]
     assert r[0]["time"].count("T") == 1
 
 
 def test_resolve(client, rec, session):
-    rec.add("А123ВС197", "A1", ago_min=10)
-    rec.add("А123ВС19?", "B1", ago_min=3, conf=0.4)
-    rec.add("К999КК99", "B1", ago_min=2, conf=0.99)
+    rec.add("A123BC197", "A1", ago_min=10)
+    rec.add("A123BC19?", "B1", ago_min=3, conf=0.4)
+    rec.add("K999KK99", "B1", ago_min=2, conf=0.99)
     h = client.get("/api/events/history").json()
     green, yellow = h[0], h[1]
     assert client.patch(f"/api/events/{green['id']}/resolve", json={"verdict": "red"}).status_code == 409
@@ -142,13 +142,13 @@ def test_resolve(client, rec, session):
 
 
 def test_check_manual(client, rec, session):
-    rec.add("В456КМ797", "A1", ago_min=5, pic="x_0.jpg")
+    rec.add("B456KM797", "A1", ago_min=5, pic="x_0.jpg")
     r = client.post("/api/check", json={"plate": "b456km797", "source_camera": "B1"}).json()
     assert r["status"] == "red" and r["matched_camera"] == "A1" and r["similarity"] == 1.0
     assert r["photo_urls"]
-    r = client.post("/api/check", json={"plate": "В456КМ79?"}).json()  # '?' -> грязный
-    assert r["status"] == "yellow" and r["candidates"][0]["plate"] == "В456КМ797"
-    assert client.post("/api/check", json={"plate": "Н000НН00"}).json()["status"] == "green"
+    r = client.post("/api/check", json={"plate": "B456KM79?"}).json()  # '?' -> грязный
+    assert r["status"] == "yellow" and r["candidates"][0]["plate"] == "B456KM797"
+    assert client.post("/api/check", json={"plate": "H000HH00"}).json()["status"] == "green"
     j = client.get("/api/events").json()
     assert len(j) == 3 and all(e["manual"] for e in j)
     assert client.post("/api/check", json={"plate": ""}).status_code == 422
@@ -179,7 +179,7 @@ def test_missing_db_file_initialized_and_empty_system_works(tmp_path, monkeypatc
         assert c.get("/api/events/history").json() == []
         assert c.get("/api/events/latest?since=2000-01-01T00:00:00").json() == []
         assert c.get("/api/blacklist").json() == []
-        chk = c.post("/api/check", json={"plate": "А123ВС197"})
+        chk = c.post("/api/check", json={"plate": "A123BC197"})
         assert chk.status_code == 200 and chk.json()["status"] == "green"
     # ingest поверх созданной бэкендом схемы не конфликтует
     import ingest
@@ -224,8 +224,8 @@ def test_non_sqlite_url_not_created(tmp_path, monkeypatch):
 def test_cleanup(client, rec):
     from app import local
     old = (datetime.now() - timedelta(days=31)).strftime("%Y-%m-%d %H:%M:%S")
-    local.exclude("А111АА77")
-    local.journal_add("А111АА77", "B1", datetime.now(), "green", None, None)
+    local.exclude("A111AA77")
+    local.journal_add("A111AA77", "B1", datetime.now(), "green", None, None)
     with local.conn() as c:
         c.execute("UPDATE excluded SET excluded_at=?", (old,))
         c.execute("UPDATE journal SET created_at=?", (old,))
@@ -235,7 +235,7 @@ def test_cleanup(client, rec):
 def test_photos(client, rec, tmp_path):
     (tmp_path / "photos" / "s_0.jpg").write_bytes(b"\xff\xd8JPG0")
     (tmp_path / "photos" / "s_1.jpg").write_bytes(b"\xff\xd8JPG1")
-    e = rec.add("А123ВС197", "A1", pic="s_0.jpg")
+    e = rec.add("A123BC197", "A1", pic="s_0.jpg")
     assert client.get(f"/api/photo/{e}").json() == {"url": f"/api/photo/{e}/image?n=0"}
     assert client.get(f"/api/photo/{e}/image").content == b"\xff\xd8JPG0"
     assert client.get(f"/api/photo/{e}/image?n=1").content == b"\xff\xd8JPG1"
@@ -251,14 +251,14 @@ def test_photos(client, rec, tmp_path):
 
 def test_photo_path_traversal(client, rec, tmp_path):
     for evil in ["../secret.txt", "../../etc/passwd", str(tmp_path / "secret.txt"), "..", "a/../../secret.txt"]:
-        e = rec.add("А123ВС197", "A1", pic=evil)
+        e = rec.add("A123BC197", "A1", pic=evil)
         assert client.get(f"/api/photo/{e}/image").status_code == 404, evil
 
 
 def test_watch_lists_without_session(client, rec):
     """Режим «Списки камер» работает без сессии и без ролей А/Б."""
-    rec.add("А111АА77", "A1", 5)
-    rec.add("В222ВВ77", "A1", 4)
+    rec.add("A111AA77", "A1", 5)
+    rec.add("B222BB77", "A1", 4)
     rec.add("X999XX99", "OLD-CAM", 3)  # камеры нет в cameras.json -> архив
     assert client.get("/api/session/current").status_code == 404
 
@@ -266,10 +266,10 @@ def test_watch_lists_without_session(client, rec):
     assert [c["id"] for c in r["active"]] == ["A1", "A2", "B1", "B2"]
     assert [c["id"] for c in r["archived"]] == ["OLD-CAM"]
 
-    r = client.put("/api/watch/A1/list", json={"plates": ["a 111 aa 77", "А111АА77", ""]})
-    assert r.json()["plates"] == ["А111АА77"]
+    r = client.put("/api/watch/A1/list", json={"plates": ["a 111 aa 77", "A111AA77", ""]})
+    assert r.json()["plates"] == ["A111AA77"]
     ev = client.get("/api/watch/A1/events").json()
-    assert {e["plate"]: e["in_list"] for e in ev["items"]} == {"А111АА77": True, "В222ВВ77": False}
+    assert {e["plate"]: e["in_list"] for e in ev["items"]} == {"A111AA77": True, "B222BB77": False}
 
     # список архивной камеры тоже редактируется, события доступны
     assert client.put("/api/watch/OLD-CAM/list", json={"plates": ["X999XX99"]}).status_code == 200

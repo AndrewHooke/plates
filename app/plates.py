@@ -6,15 +6,15 @@ from rapidfuzz.distance import Levenshtein
 
 from .config import DIRTY_CONFIDENCE
 
-# латинские двойники -> кириллица
-_LAT2CYR = str.maketrans("ABEKMHOPCTYX", "АВЕКМНОРСТУХ")
+# кириллические двойники -> латиница (камера отдаёт номера латиницей)
+_CYR2LAT = str.maketrans("АВЕКМНОРСТУХ", "ABEKMHOPCTYX")
 
 
 def normalize_plate(plate: str | None) -> str:
     if not plate:
         return ""
     p = str(plate).strip().upper().replace(" ", "").replace("-", "")
-    return p.translate(_LAT2CYR)
+    return p.translate(_CYR2LAT)
 
 
 def normalize_confidence(conf) -> float | None:
