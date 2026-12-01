@@ -2,6 +2,8 @@ import json
 import sqlite3
 from datetime import datetime, timedelta
 
+import os
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -9,6 +11,8 @@ from fastapi.testclient import TestClient
 ENV = {"DB_TABLE": "plate_events", "COL_ID": "pk", "COL_PLATE": "grz", "COL_TIME": "ts",
        "COL_CAMERA": "cam", "COL_PHOTO": "pic", "COL_CONFIDENCE": "conf",
        "FUZZY_THRESHOLD": "0.80", "HISTORY_LIMIT": "1000"}
+
+os.environ["INGEST_AUTOSTART"] = "0"  # тесты не запускают приём с реальных камер
 
 
 def fmt(dt):

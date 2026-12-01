@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import logging
+import os
+import subprocess
+import sys
 from contextlib import asynccontextmanager
 
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -27,6 +30,29 @@ def run_cleanup() -> None:
         log.exception("cleanup failed")
 
 
+def start_ingest(cams) -> subprocess.Popen | None:
+    """Приём номеров с камер запускается вместе с приложением (отключить: INGEST_AUTOSTART=0)."""
+    if os.environ.get("INGEST_AUTOSTART", "1") == "0":
+        log.info("ingest: автозапуск отключён (INGEST_AUTOSTART=0)")
+        return None
+    if not any(c.enabled for c in cams):
+        log.warning("ingest: нет включённых камер — приём номеров не запущен")
+        return None
+    proc = subprocess.Popen([sys.executable, str(BASE_DIR / "ingest.py")], cwd=BASE_DIR)
+    log.info("ingest: запущен вместе с приложением (pid %d)", proc.pid)
+    return proc
+
+
+def stop_ingest(proc: subprocess.Popen | None) -> None:
+    if proc is None or proc.poll() is not None:
+        return
+    proc.terminate()  # ingest сам останавливает дочерние процессы камер
+    try:
+        proc.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     cams = cameras.reload()  # CameraConfigError -> приложение не стартует, сообщение понятно
@@ -46,7 +72,13 @@ async def lifespan(app: FastAPI):
         scheduler.start()
     except Exception:
         log.exception("startup init failed")
+    ingest_proc = None
+    try:
+        ingest_proc = start_ingest(cams)
+    except Exception:
+        log.exception("ingest: не удалось запустить приём номеров")
     yield
+    stop_ingest(ingest_proc)
     if scheduler.running:
         scheduler.shutdown(wait=False)
 
