@@ -130,8 +130,8 @@ def excluded():
 def history(limit: int = Query(20, ge=1, le=200), offset: int = Query(0, ge=0)):
     """Страница истории камер Б (новые сверху) за окно хранения EXPIRY_DAYS."""
     session = service.require_session()
-    events = db.fetch_events(session["cameras_b"], datetime.now() - timedelta(days=EXPIRY_DAYS),
-                             strict=True, limit=limit, offset=offset)
+    events = db.fetch_events([], datetime.now() - timedelta(days=EXPIRY_DAYS), strict=True,
+                             limit=limit, offset=offset, intervals=local.role_intervals("B"))
     return service.check_events(events, session)
 
 
@@ -139,7 +139,8 @@ def history(limit: int = Query(20, ge=1, le=200), offset: int = Query(0, ge=0)):
 def latest(since: datetime):
     session = service.require_session()
     since = max(since.replace(tzinfo=None), datetime.now() - timedelta(days=EXPIRY_DAYS))
-    events = db.fetch_events(session["cameras_b"], since, limit=get_settings().history_limit)
+    events = db.fetch_events([], since, limit=get_settings().history_limit,
+                             intervals=local.role_intervals("B"))
     return service.check_events(events, session)
 
 

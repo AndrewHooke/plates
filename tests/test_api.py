@@ -280,3 +280,17 @@ def test_watch_lists_without_session(client, rec):
     assert client.get("/api/watch/A2/list").json()["plates"] == []
     counts = {c["id"]: c["list_count"] for c in client.get("/api/watch/cameras").json()["active"]}
     assert counts["A1"] == 1
+
+
+def test_group_fixed_at_recognition_time(client, rec):
+    """Камера переехала А -> Б: её старые записи остаются в группе А, новые идут в Б."""
+    import time
+    rec.add("A111AA77", "A1", ago_min=10)
+    assert client.post("/api/session", json={"cameras_a": ["A1"], "cameras_b": ["B1"], "lookback_minutes": 60}).status_code == 200
+    assert [e["plate"] for e in client.get("/api/blacklist").json()] == ["A111AA77"]
+    time.sleep(1.1)
+    assert client.post("/api/session", json={"cameras_a": ["A2"], "cameras_b": ["A1"], "lookback_minutes": 60}).status_code == 200
+    time.sleep(1.1)
+    rec.add("C333CC77", "A1", ago_min=0)  # после переезда: это уже запись группы Б
+    assert [e["plate"] for e in client.get("/api/blacklist").json()] == ["A111AA77"]
+    assert [e["plate"] for e in client.get("/api/events/history").json()] == ["C333CC77"]

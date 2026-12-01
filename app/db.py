@@ -149,29 +149,52 @@ def archived_cameras() -> list[dict]:
 
 
 def fetch_events(cameras: list[str], since: datetime, *, strict: bool = False,
-                 limit: int | None = None, offset: int = 0, archived: bool = False) -> list[dict]:
-    """События камер с event_time > since (strict) или >= since, новые сверху.
+                 limit: int | None = None, offset: int = 0, archived: bool = False,
+                 intervals: list | None = None) -> list[dict]:
+    """События с event_time > since (strict) или >= since, новые сверху.
 
-    По умолчанию камеры вне cameras.json отбрасываются; archived=True отдаёт и их (архив).
+    cameras — события этих камер целиком; либо intervals=[(camera_id, start|None, end|None)] —
+    события камеры только в [start, end) (принадлежность группе А/Б по моменту распознавания).
+    Камеры вне cameras.json отбрасываются; archived=True отдаёт и их (архив).
     """
-    if not archived:
-        allowed = set(cameras_cfg.configured_ids())
-        cameras = [c for c in cameras if c in allowed]
-    if not cameras:
-        return []
     s = get_settings()
     t, cam, tm = _ident(s.table), _ident(s.col_camera), _ident(s.col_time)
+    allowed = set(cameras_cfg.configured_ids())
+    params: dict = {"since": _tparam(since)}
+    expanding = None
+    if intervals is not None:
+        parts = []
+        for i, (cid, start, end) in enumerate(intervals):
+            if not archived and cid not in allowed:
+                continue
+            p = f"({cam} = :c{i}"
+            params[f"c{i}"] = cid
+            if start:
+                p += f" AND {tm} >= :s{i}"
+                params[f"s{i}"] = start
+            if end:
+                p += f" AND {tm} < :e{i}"
+                params[f"e{i}"] = end
+            parts.append(p + ")")
+        if not parts:
+            return []
+        who = "(" + " OR ".join(parts) + ")"
+    else:
+        if not archived:
+            cameras = [c for c in cameras if c in allowed]
+        if not cameras:
+            return []
+        who, params["cams"], expanding = f"{cam} IN :cams", list(cameras), ["cams"]
     op = ">" if strict else ">="
-    sql = (f"SELECT {_select_cols()} FROM {t} WHERE {cam} IN :cams AND {tm} {op} :since "
+    sql = (f"SELECT {_select_cols()} FROM {t} WHERE {who} AND {tm} {op} :since "
            f"ORDER BY {tm} DESC, {_ident(s.col_id)} DESC")
-    params = {"cams": list(cameras), "since": _tparam(since)}
     if limit:
         sql += " LIMIT :lim"
         params["lim"] = int(limit)
         if offset:
             sql += " OFFSET :off"
             params["off"] = int(offset)
-    return [_row(r) for r in _run(sql, params, ["cams"])]
+    return [_row(r) for r in _run(sql, params, expanding)]
 
 
 def get_event(event_id) -> dict | None:

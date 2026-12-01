@@ -20,7 +20,8 @@ CREATE TABLE IF NOT EXISTS session(
   id INTEGER PRIMARY KEY CHECK (id = 1), session_id TEXT NOT NULL, cameras_a TEXT NOT NULL,
   cameras_b TEXT NOT NULL, lookback_minutes INTEGER NOT NULL, history_days INTEGER NOT NULL,
   created_at TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1);
-CREATE TABLE IF NOT EXISTS a_cameras(camera_id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS role_log(
+  camera_id TEXT NOT NULL, role TEXT NOT NULL, since TEXT NOT NULL, PRIMARY KEY(camera_id, since));
 CREATE TABLE IF NOT EXISTS cam_lists(
   camera_id TEXT NOT NULL, plate TEXT NOT NULL, added_at TEXT NOT NULL, PRIMARY KEY(camera_id, plate));
 CREATE TABLE IF NOT EXISTS excluded(
@@ -55,8 +56,10 @@ def conn():
 
 
 def init() -> None:
-    with conn():
-        pass
+    with conn() as c:  # сессия есть, а журнала ролей нет (старая версия) — восстанавливаем из сессии
+        r = c.execute("SELECT * FROM session WHERE id=1").fetchone()
+        if r and not c.execute("SELECT 1 FROM role_log LIMIT 1").fetchone():
+            _log_roles(c, json.loads(r["cameras_a"]), json.loads(r["cameras_b"]), r["created_at"])
 
 
 def now_s() -> str:
@@ -75,21 +78,44 @@ def _session_dict(r) -> dict:
             "active": bool(r["active"])}
 
 
+def _log_roles(c, a, b, ts: str) -> None:
+    """Фиксирует, к какой группе (A/B/N — вне групп) относится каждая камера начиная с момента ts."""
+    last = {}
+    for cam, role in c.execute("SELECT camera_id, role FROM role_log ORDER BY since"):
+        last[cam] = role
+    new = {**{cam: "N" for cam in last}, **{cam: "B" for cam in b}, **{cam: "A" for cam in a}}
+    for cam, role in new.items():
+        if last.get(cam) != role:
+            c.execute("INSERT OR REPLACE INTO role_log VALUES (?,?,?)", (cam, role, ts))
+
+
 def create_session(a, b, lookback) -> str:
     sid = str(uuid.uuid4())
     with conn() as c:
         c.execute("DELETE FROM session")
         c.execute("INSERT INTO session VALUES (1,?,?,?,?,0,?,1)",
                   (sid, json.dumps(a), json.dumps(b), lookback, now_s()))
-        for cam in a:
-            c.execute("INSERT OR IGNORE INTO a_cameras VALUES (?)", (cam,))
+        _log_roles(c, a, b, datetime.now().strftime(_FMT + ".%f"))  # микросекунды: смены в одну секунду не склеиваются
     return sid
 
 
-def known_a_cameras() -> list[str]:
-    """Камеры, когда-либо назначавшиеся в зону А (для проверки по старым событиям зоны А)."""
+def role_intervals(role: str) -> list[tuple[str, str | None, str | None]]:
+    """Интервалы [start, end) времени события, когда камера состояла в группе `role`.
+
+    Принадлежность записи группе фиксируется моментом распознавания: переезд камеры из А в Б
+    не переносит старые записи. События раньше первой записи журнала относятся к первой группе камеры.
+    """
     with conn() as c:
-        return [r[0] for r in c.execute("SELECT camera_id FROM a_cameras ORDER BY camera_id")]
+        rows = c.execute("SELECT camera_id, role, since FROM role_log ORDER BY camera_id, since").fetchall()
+    out, by_cam = [], {}
+    for r in rows:
+        by_cam.setdefault(r["camera_id"], []).append((r["role"], r["since"]))
+    for cam, entries in by_cam.items():
+        for i, (rl, since) in enumerate(entries):
+            if rl == role:
+                out.append((cam, None if i == 0 else since,
+                            entries[i + 1][1] if i + 1 < len(entries) else None))
+    return out
 
 
 def get_session() -> dict | None:

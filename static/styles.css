@@ -173,6 +173,7 @@ main{ flex:1; overflow-y:auto; min-height:0; }
 
 /* --- monitor --- */
 .monitor{ padding:24px 28px; }
+.watch{ padding:24px 28px; }
 .tabs{ display:inline-flex; gap:4px; padding:4px; background:var(--bg-card); border:1px solid var(--border); border-radius:999px; margin-bottom:22px; }
 .tab{ display:inline-flex; align-items:center; gap:8px; padding:9px 18px; border:none; border-radius:999px; font-size:13px; font-weight:600; cursor:pointer; background:transparent; color:var(--text-secondary); transition:all .18s ease; }
 .tab i{ font-size:17px; }
@@ -301,7 +302,7 @@ main{ flex:1; overflow-y:auto; min-height:0; }
   .cams3, .params, .notes{ grid-template-columns:1fr; height:auto; }
   .cams3 .colwrap{ max-height:260px; }
   .topbar{ padding:0 14px; gap:10px; }
-  .setup, .monitor{ padding:16px; }
+  .setup, .monitor, .watch{ padding:16px; }
 }
 
 .exactrow{ display:flex; flex-wrap:wrap; align-items:center; gap:12px; margin-top:18px; }

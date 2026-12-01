@@ -25,14 +25,9 @@ def blacklist_since(session: dict, now: datetime | None = None) -> datetime:
     return max(now - timedelta(minutes=minutes), now - timedelta(days=EXPIRY_DAYS))
 
 
-def blacklist_cameras(session: dict) -> list[str]:
-    """Камеры А сессии; если зона А пуста — камеры, ранее назначавшиеся в зону А (старые события)."""
-    return session["cameras_a"] or local.known_a_cameras()
-
-
 def load_blacklist(session: dict, excluded: set[str]) -> dict:
     """{нормализованный номер: самая свежая запись}, без исключённых."""
-    events = db.fetch_events(blacklist_cameras(session), blacklist_since(session), strict=True)
+    events = db.fetch_events([], blacklist_since(session), strict=True, intervals=local.role_intervals("A"))
     index: dict = {}
     for e in events:  # новые сверху
         p = normalize_plate(e["plate"])

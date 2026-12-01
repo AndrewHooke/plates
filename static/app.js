@@ -259,7 +259,7 @@ function renderChrome() {
   const m = S.view === 'monitor';
   $$('.nav-btn').forEach(b => {
     const k = b.dataset.nav;
-    b.classList.toggle('on', (k === 'setup' && S.view === 'setup') || (k === 'watch' && S.view === 'watch') || (k === 'monitor' && m && S.tab === 'b') || (k === 'blacklist' && m && S.tab === 'a'));
+    b.classList.toggle('on', (k === 'setup' && S.view === 'setup') || (k === 'watch' && S.view === 'watch') || (k === 'monitor' && m));
   });
   $('#view-title').textContent = S.view === 'watch' ? 'Списки камер' : S.view === 'setup' ? 'Конфигурация сессии' : (S.tab === 'b' ? 'Мониторинг · Камеры Б' : 'Мониторинг · Чёрный список');
   $('#v-setup').hidden = S.view !== 'setup';
@@ -280,7 +280,7 @@ function go(view, tab) {
 }
 document.addEventListener('click', e => {
   const n = e.target.closest('[data-nav]');
-  if (n) { const k = n.dataset.nav; if (k === 'setup') go('setup'); else if (k === 'watch') go('watch'); else if (k === 'monitor') go('monitor', 'b'); else go('monitor', 'a'); return; }
+  if (n) { const k = n.dataset.nav; if (k === 'setup') go('setup'); else if (k === 'watch') go('watch'); else if (k === 'monitor') go('monitor'); return; }
   const t = e.target.closest('.tab');
   if (t) go('monitor', t.dataset.tab);
 });
@@ -430,11 +430,14 @@ function renderCamsB() {
   const lm = $('#load-more');
   lm.hidden = !(S.histMore && S.historyLoaded);
   lm.disabled = S.loadingHistory;
-  if (!S.session.cameras_b.length) {
+  const evs = sortedEvents();
+  // камеры Б сейчас + камеры, чьи записи группы Б остались от прошлых назначений (запись остаётся за группой)
+  const camIds = S.session.cameras_b.slice();
+  evs.forEach(e => { if (!camIds.includes(e.camera_id)) camIds.push(e.camera_id); });
+  if (!camIds.length) {
     setHTML(box, '<div class="ev-empty">Камеры Б не назначены — сессия накапливает базу зоны А.</div>'); return;
   }
-  const evs = sortedEvents();
-  const html = S.session.cameras_b.map(id => {
+  const html = camIds.map(id => {
     const list = evs.filter(e => e.camera_id === id);
     const cnt = { green: 0, yellow: 0, red: 0 };
     list.forEach(e => { cnt[STATUS[e.status] ? e.status : 'green']++; });
