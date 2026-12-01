@@ -129,11 +129,34 @@ def list_cameras(days: int) -> list[dict]:
     return out
 
 
+def archived_cameras() -> list[dict]:
+    """Камеры, чьи события есть в БД, но которых нет в cameras.json (id = уникальное имя камеры)."""
+    s = get_settings()
+    t, cam, tm = _ident(s.table), _ident(s.col_camera), _ident(s.col_time)
+    rows = _run(f"SELECT {cam} AS id, MAX({tm}) AS last_seen, COUNT(*) AS cnt FROM {t} "
+                f"WHERE {cam} IS NOT NULL GROUP BY {cam}", {})
+    known = set(cameras_cfg.configured_ids())
+    out = []
+    for r in rows:
+        cid = str(r["id"])
+        if cid in known:
+            continue
+        ls = parse_time(r["last_seen"])
+        out.append({"id": cid, "name": cid, "last_seen": ls.strftime("%Y-%m-%dT%H:%M:%S") if ls else None,
+                    "events_count": r["cnt"]})
+    out.sort(key=lambda x: x["last_seen"] or "", reverse=True)
+    return out
+
+
 def fetch_events(cameras: list[str], since: datetime, *, strict: bool = False,
-                 limit: int | None = None, offset: int = 0) -> list[dict]:
-    """События камер с event_time > since (strict) или >= since, новые сверху."""
-    allowed = set(cameras_cfg.configured_ids())
-    cameras = [c for c in cameras if c in allowed]  # события камер вне cameras.json не показываем
+                 limit: int | None = None, offset: int = 0, archived: bool = False) -> list[dict]:
+    """События камер с event_time > since (strict) или >= since, новые сверху.
+
+    По умолчанию камеры вне cameras.json отбрасываются; archived=True отдаёт и их (архив).
+    """
+    if not archived:
+        allowed = set(cameras_cfg.configured_ids())
+        cameras = [c for c in cameras if c in allowed]
     if not cameras:
         return []
     s = get_settings()

@@ -13,6 +13,7 @@ from . import cameras, db, local
 from .config import BASE_DIR
 from .db import DBUnavailable
 from .routers.api import router
+from .routers.watch import router as watch_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("svetofor")
@@ -52,6 +53,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Светофор", lifespan=lifespan)
 app.include_router(router)
+app.include_router(watch_router)
 
 
 @app.exception_handler(DBUnavailable)

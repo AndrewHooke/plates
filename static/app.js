@@ -259,11 +259,12 @@ function renderChrome() {
   const m = S.view === 'monitor';
   $$('.nav-btn').forEach(b => {
     const k = b.dataset.nav;
-    b.classList.toggle('on', (k === 'setup' && S.view === 'setup') || (k === 'monitor' && m && S.tab === 'b') || (k === 'blacklist' && m && S.tab === 'a'));
+    b.classList.toggle('on', (k === 'setup' && S.view === 'setup') || (k === 'watch' && S.view === 'watch') || (k === 'monitor' && m && S.tab === 'b') || (k === 'blacklist' && m && S.tab === 'a'));
   });
-  $('#view-title').textContent = S.view === 'setup' ? 'Конфигурация сессии' : (S.tab === 'b' ? 'Мониторинг · Камеры Б' : 'Мониторинг · Чёрный список');
+  $('#view-title').textContent = S.view === 'watch' ? 'Списки камер' : S.view === 'setup' ? 'Конфигурация сессии' : (S.tab === 'b' ? 'Мониторинг · Камеры Б' : 'Мониторинг · Чёрный список');
   $('#v-setup').hidden = S.view !== 'setup';
   $('#v-monitor').hidden = !m;
+  $('#v-watch').hidden = S.view !== 'watch';
   $$('.tab').forEach(t => t.classList.toggle('on', t.dataset.tab === S.tab));
   $('#nosession').hidden = on;
   $('#tab-b').hidden = !(on && S.tab === 'b');
@@ -275,10 +276,11 @@ function go(view, tab) {
   renderChrome();
   if (view === 'setup' && !S.session) loadCameras(true);
   if (view === 'monitor' && S.session) { renderCamsB(); renderBlacklist(); }
+  if (view === 'watch') watchOpen();
 }
 document.addEventListener('click', e => {
   const n = e.target.closest('[data-nav]');
-  if (n) { const k = n.dataset.nav; if (k === 'setup') go('setup'); else if (k === 'monitor') go('monitor', 'b'); else go('monitor', 'a'); return; }
+  if (n) { const k = n.dataset.nav; if (k === 'setup') go('setup'); else if (k === 'watch') go('watch'); else if (k === 'monitor') go('monitor', 'b'); else go('monitor', 'a'); return; }
   const t = e.target.closest('.tab');
   if (t) go('monitor', t.dataset.tab);
 });
@@ -725,6 +727,94 @@ filterInput.addEventListener('input', () => {
 });
 $('#filter-clear').addEventListener('click', () => {
   filterInput.value = ''; S.filter = ''; $('#filter-clear').hidden = true; renderBlacklist(); filterInput.focus();
+});
+
+/* ================= Списки камер (не зависит от сессии) ================= */
+const W = { active: [], archived: [], sel: null, items: [], more: false, loading: false, listText: '', dirty: false, timer: null };
+const WPAGE = 50;
+const wcamBtn = c => `<button class="wcam${W.sel === c.id ? ' on' : ''}" data-wcam="${esc(c.id)}"><span><span class="wn">${esc(c.name || c.id)}</span>` +
+  `<span class="ws">${c.id !== c.name ? esc(c.id) + ' · ' : ''}${c.events_count} ${plural(c.events_count, 'событие', 'события', 'событий')}</span></span>` +
+  `<span class="badge">${c.list_count}</span></button>`;
+function renderWatchSide() {
+  setHTML($('#w-active'), W.active.length ? W.active.map(wcamBtn).join('') : '<div class="wempty">В cameras.json нет камер</div>');
+  setHTML($('#w-archived'), W.archived.map(wcamBtn).join(''));
+  $('#w-arch-cap').hidden = !W.archived.length;
+}
+function renderWatchBody() {
+  const cam = W.active.concat(W.archived).find(c => c.id === W.sel);
+  $('#w-body').hidden = !cam;
+  $('#w-empty').hidden = !!cam;
+  if (!cam) {
+    const none = !W.active.length && !W.archived.length;
+    $('#w-empty-t').textContent = none ? 'Камер нет' : 'Выберите камеру';
+    $('#w-empty-s').textContent = none ? 'Добавьте камеры в cameras.json — они появятся здесь.' : 'Слева выберите камеру, чтобы задать её список номеров.';
+    return;
+  }
+  $('#w-cam-kind').textContent = W.archived.includes(cam) ? 'Архивная камера' : 'Камера';
+  $('#w-cam-title').textContent = cam.name || cam.id;
+  $('#w-cam-count').textContent = cam.list_count;
+  const row = e => `<div class="wrow"><span class="plate">${esc(e.plate)}</span><span class="wt">${esc(fmtTime(e.time))}` +
+    (e.photo_url ? `<a href="${esc(e.photo_url)}" target="_blank" rel="noopener" title="Фото">фото</a>` : '') + '</span></div>';
+  const inn = W.items.filter(e => e.in_list), out = W.items.filter(e => !e.in_list);
+  setHTML($('#w-in'), inn.length ? inn.map(row).join('') : '<div class="wempty">Пока нет</div>');
+  setHTML($('#w-out'), out.length ? out.map(row).join('') : '<div class="wempty">Пока нет</div>');
+  $('#w-n-in').textContent = inn.length; $('#w-n-out').textContent = out.length;
+  $('#w-more').hidden = !W.more; $('#w-more').disabled = W.loading;
+}
+async function watchCams() {
+  try {
+    const r = await api('GET', '/api/watch/cameras');
+    clrErr('watch');
+    W.active = r.active || []; W.archived = r.archived || [];
+    if (W.sel && !W.active.concat(W.archived).some(c => c.id === W.sel)) W.sel = null;
+    if (!W.sel) { const f = W.active[0] || W.archived[0]; if (f) { await watchSelect(f.id); return; } }
+  } catch (e) { setErr('watch', e, watchCams); }
+  renderWatchSide(); renderWatchBody();
+}
+async function watchSelect(id) {
+  W.sel = id; W.items = []; W.more = false; W.dirty = false;
+  renderWatchSide(); renderWatchBody();
+  try {
+    const l = await api('GET', `/api/watch/${encodeURIComponent(id)}/list`);
+    if (W.sel !== id) return;
+    $('#w-list').value = l.plates.join('\n'); $('#w-saved').hidden = true;
+  } catch (e) { setErr('watch', e); }
+  await watchEvents(false);
+}
+async function watchEvents(more) {
+  const id = W.sel;
+  if (!id || W.loading) return;
+  W.loading = true; renderWatchBody();
+  try {
+    const off = more ? W.items.length : 0, lim = more ? WPAGE : Math.min(500, Math.max(WPAGE, W.items.length));
+    const r = await api('GET', `/api/watch/${encodeURIComponent(id)}/events?limit=${lim}&offset=${off}`);
+    if (W.sel !== id) return;
+    clrErr('watch');
+    W.items = more ? W.items.concat(r.items) : r.items;
+    W.more = r.has_more;
+  } catch (e) { setErr('watch', e, () => watchEvents(more)); }
+  finally { W.loading = false; if (W.sel === id) renderWatchBody(); }
+}
+function watchOpen() {
+  watchCams();
+  clearInterval(W.timer);
+  W.timer = setInterval(() => {
+    if (S.view !== 'watch') { clearInterval(W.timer); return; }
+    watchEvents(false);
+  }, (S.config.poll_interval_seconds || 7) * 1000);
+}
+$('#w-active').addEventListener('click', e => { const b = e.target.closest('[data-wcam]'); if (b) watchSelect(b.dataset.wcam); });
+$('#w-archived').addEventListener('click', e => { const b = e.target.closest('[data-wcam]'); if (b) watchSelect(b.dataset.wcam); });
+$('#w-more').addEventListener('click', () => watchEvents(true));
+$('#w-save').addEventListener('click', async () => {
+  const id = W.sel; if (!id) return;
+  const plates = $('#w-list').value.split(/[\n,;]+/).map(x => x.trim()).filter(Boolean);
+  try {
+    const r = await api('PUT', `/api/watch/${encodeURIComponent(id)}/list`, { plates });
+    $('#w-list').value = r.plates.join('\n');
+    const s = $('#w-saved'); s.hidden = false; s.textContent = `Сохранено: ${r.plates.length}`;
+    W.loading = false; await watchCams(); await watchEvents(false);
+  } catch (e) { setErr('action', e); }
 });
 
 /* ================= запуск ================= */

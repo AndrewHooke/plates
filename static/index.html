@@ -30,6 +30,7 @@
       <button class="nav-btn" data-nav="setup" title="Конфигурация сессии" aria-label="Конфигурация"><i class="ti ti-settings"></i><span class="lbl">Настройка</span></button>
       <button class="nav-btn" data-nav="monitor" title="Мониторинг камер Б" aria-label="Мониторинг"><i class="ti ti-eye"></i><span class="lbl">Мониторинг</span></button>
       <button class="nav-btn" data-nav="blacklist" title="Чёрный список" aria-label="Чёрный список"><i class="ti ti-ban"></i><span class="lbl nav-bl">Чёрный список <span class="badge js-active-count">0</span></span></button>
+      <button class="nav-btn" data-nav="watch" title="Списки номеров по камерам" aria-label="Списки камер"><i class="ti ti-list-search"></i><span class="lbl">Списки камер</span></button>
     </nav>
 
     <div class="side-foot">
@@ -164,6 +165,39 @@
           </div>
 
           <div class="foot-note"><i class="ti ti-info-circle"></i><span>Удаление немедленно убирает номер из всех проверок. Автоудаление через <span class="js-expiry">20</span> дней.</span></div>
+        </div>
+      </div>
+
+      <!-- ===== Списки камер ===== -->
+      <div id="v-watch" class="view watch" hidden>
+        <div class="watch-grid">
+          <aside class="card watch-side">
+            <div class="cap">Камеры из конфига</div>
+            <div id="w-active"></div>
+            <div class="cap w-arch-cap" id="w-arch-cap" hidden>Архивные камеры</div>
+            <div id="w-archived"></div>
+          </aside>
+          <section class="watch-main">
+            <div id="w-empty" class="empty-state" hidden>
+              <div class="es-ico"><i class="ti ti-camera-off"></i></div>
+              <div class="es-t" id="w-empty-t">Камер нет</div>
+              <div class="es-s" id="w-empty-s">Добавьте камеры в cameras.json — они появятся здесь.</div>
+            </div>
+            <div id="w-body" hidden>
+              <div class="card wl-card">
+                <div class="wl-head"><div><div class="cap" id="w-cam-kind">Камера</div><h3 class="h3 mono" id="w-cam-title"></h3></div>
+                  <span class="badge" id="w-cam-count">0</span></div>
+                <p class="pdesc">Список номеров этой камеры — по одному в строке или через запятую. По нему события камеры делятся на два столбца.</p>
+                <textarea id="w-list" class="stf-in wl-text mono" rows="5" spellcheck="false" placeholder="А111АА77&#10;В222ВВ77"></textarea>
+                <div class="wl-actions"><button id="w-save" class="primary"><i class="ti ti-device-floppy"></i>Сохранить список</button><span id="w-saved" class="wl-saved" hidden></span></div>
+              </div>
+              <div class="wcols">
+                <div class="card wcol"><div class="wcol-h in"><i class="ti ti-circle-check"></i>Номер из списка <span class="badge" id="w-n-in">0</span></div><div id="w-in"></div></div>
+                <div class="card wcol"><div class="wcol-h out"><i class="ti ti-circle-x"></i>Номера нет в списке <span class="badge" id="w-n-out">0</span></div><div id="w-out"></div></div>
+              </div>
+              <div class="loadmore-row"><button id="w-more" class="primary" hidden><i class="ti ti-chevrons-down"></i>Загрузить далее</button></div>
+            </div>
+          </section>
         </div>
       </div>
 

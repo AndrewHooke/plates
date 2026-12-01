@@ -253,3 +253,30 @@ def test_photo_path_traversal(client, rec, tmp_path):
     for evil in ["../secret.txt", "../../etc/passwd", str(tmp_path / "secret.txt"), "..", "a/../../secret.txt"]:
         e = rec.add("А123ВС197", "A1", pic=evil)
         assert client.get(f"/api/photo/{e}/image").status_code == 404, evil
+
+
+def test_watch_lists_without_session(client, rec):
+    """Режим «Списки камер» работает без сессии и без ролей А/Б."""
+    rec.add("А111АА77", "A1", 5)
+    rec.add("В222ВВ77", "A1", 4)
+    rec.add("X999XX99", "OLD-CAM", 3)  # камеры нет в cameras.json -> архив
+    assert client.get("/api/session/current").status_code == 404
+
+    r = client.get("/api/watch/cameras").json()
+    assert [c["id"] for c in r["active"]] == ["A1", "A2", "B1", "B2"]
+    assert [c["id"] for c in r["archived"]] == ["OLD-CAM"]
+
+    r = client.put("/api/watch/A1/list", json={"plates": ["a 111 aa 77", "А111АА77", ""]})
+    assert r.json()["plates"] == ["А111АА77"]
+    ev = client.get("/api/watch/A1/events").json()
+    assert {e["plate"]: e["in_list"] for e in ev["items"]} == {"А111АА77": True, "В222ВВ77": False}
+
+    # список архивной камеры тоже редактируется, события доступны
+    assert client.put("/api/watch/OLD-CAM/list", json={"plates": ["X999XX99"]}).status_code == 200
+    ev = client.get("/api/watch/OLD-CAM/events").json()
+    assert [e["in_list"] for e in ev["items"]] == [True]
+    assert client.get("/api/watch/NOPE/list").status_code == 404
+    # списки разных камер независимы
+    assert client.get("/api/watch/A2/list").json()["plates"] == []
+    counts = {c["id"]: c["list_count"] for c in client.get("/api/watch/cameras").json()["active"]}
+    assert counts["A1"] == 1

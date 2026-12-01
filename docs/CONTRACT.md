@@ -47,3 +47,13 @@ POST /api/check {plate, source_camera?} → {status, plate, matched_plate, match
 GET  /api/photo/{event_id} → {url} | {base64, mime}   (event_id — id события в БД распознавания)
 GET  /api/photo/{event_id}/image?n=0 → байты изображения (404 если нет)
 Статика: `/` → static/index.html, `/static/*`.
+
+## Списки камер (`/api/watch`, не зависит от сессии и ролей А/Б)
+
+Уникальный идентификатор камеры — её `id`/название (то, что пишется в колонку камеры событий), не IP.
+- `GET /api/watch/cameras` → `{active:[...], archived:[...]}`; в каждой `id,name,events_count,last_seen,list_count`.
+  `archived` — камеры, у которых есть события в БД, но которых уже нет в `cameras.json`.
+- `GET /api/watch/{id}/list` → `{camera_id, plates}`; `PUT /api/watch/{id}/list {plates:[...]}` заменяет список
+  (номера нормализуются, дубли убираются). Работает и для архивных камер.
+- `GET /api/watch/{id}/events?limit=50&offset=0` → `{items:[{id,plate,time,in_list,photo_url}], has_more}`;
+  `in_list` — точное совпадение нормализованного номера со списком камеры. Окно — 20 дней.

@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS session(
   cameras_b TEXT NOT NULL, lookback_minutes INTEGER NOT NULL, history_days INTEGER NOT NULL,
   created_at TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS a_cameras(camera_id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS cam_lists(
+  camera_id TEXT NOT NULL, plate TEXT NOT NULL, added_at TEXT NOT NULL, PRIMARY KEY(camera_id, plate));
 CREATE TABLE IF NOT EXISTS excluded(
   plate TEXT PRIMARY KEY, excluded_at TEXT NOT NULL, camera_id TEXT, event_time TEXT, event_id TEXT);
 CREATE TABLE IF NOT EXISTS journal(
@@ -99,6 +101,25 @@ def get_session() -> dict | None:
 def delete_session() -> None:
     with conn() as c:
         c.execute("DELETE FROM session")
+
+
+# ---------- списки номеров камер (режим «Списки камер», не зависит от сессии) ----------
+def cam_list(camera_id: str) -> list[str]:
+    with conn() as c:
+        return [r[0] for r in c.execute(
+            "SELECT plate FROM cam_lists WHERE camera_id=? ORDER BY plate", (camera_id,))]
+
+
+def cam_list_set(camera_id: str, plates: list[str]) -> None:
+    ts = now_s()
+    with conn() as c:
+        c.execute("DELETE FROM cam_lists WHERE camera_id=?", (camera_id,))
+        c.executemany("INSERT INTO cam_lists VALUES (?,?,?)", [(camera_id, p, ts) for p in plates])
+
+
+def cam_list_counts() -> dict[str, int]:
+    with conn() as c:
+        return {r[0]: r[1] for r in c.execute("SELECT camera_id, COUNT(*) FROM cam_lists GROUP BY camera_id")}
 
 
 # ---------- исключения ----------

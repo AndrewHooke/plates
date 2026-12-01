@@ -197,9 +197,7 @@ def _event_or_404(event_id: str) -> dict:
     ev = db.get_event(event_id)
     if ev is None:
         raise HTTPException(404, "Событие не найдено")
-    if ev["camera_id"] not in cameras_cfg.configured_ids():
-        raise HTTPException(404, "Событие не найдено")
-    return ev
+    return ev  # фото архивных камер тоже доступны
 
 
 @router.get("/photo/{event_id}")
