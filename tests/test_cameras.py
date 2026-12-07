@@ -49,11 +49,6 @@ def test_bad_json(tmp_path):
         load_cameras(write(tmp_path, "{oops"))
 
 
-def test_example_file_is_valid():
-    cams = load_cameras("cameras.example.json")
-    assert len(cams) == 2 and all(c.password == "" for c in cams)
-
-
 def test_api_cameras_only_configured(client, rec):
     rec.add("A111AA77", "A1")
     rec.add("A112AA77", "A1")

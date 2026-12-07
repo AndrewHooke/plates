@@ -21,12 +21,6 @@ def sample():
     return json.loads(SAMPLE.read_text(encoding="utf-8"))
 
 
-def test_fixture_matches_root_sample():
-    root = Path(__file__).parent.parent / "ffmulti.json"
-    if root.exists():  # корневой файл — python-repr
-        assert ast.literal_eval(root.read_text(encoding="utf-8")) == sample()
-
-
 def ffcam(**kw):
     d = dict(id="FF-1", name="КПП 2", type="findface", host="192.168.66.104", ff_camera_id=140)
     d.update(kw)

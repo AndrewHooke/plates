@@ -11,6 +11,5 @@ if [ ! -x .venv/bin/python ]; then
   .venv/bin/pip install -q -r requirements.txt
 fi
 if [ -f .env ]; then set -a; . ./.env; set +a; fi
-[ -f cameras.json ] || echo "ВНИМАНИЕ: нет cameras.json (образец: cameras.example.json) — камер не будет."
 
 exec .venv/bin/uvicorn app.main:app --host "${HOST:-0.0.0.0}" --port "${PORT:-8000}"
