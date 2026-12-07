@@ -27,8 +27,8 @@ Ingest: `python ingest.py` — супервизор, по дочернему п�
 - `POST /api/auth/logout`
 - Bootstrap: env `ADMIN_USER`/`ADMIN_PASSWORD` при пустой таблице users; CLI: `tools/reset_password.py <логин> [--admin]`.
 - `GET /api/admin/cameras` → `[{id,name,type,host,port,user,has_password,ff_camera_id,enabled}]` (пароль не отдаётся никогда)
-- `POST /api/admin/cameras {name,type (обязателен),enabled,host,port,user,password,ff_camera_id}`; iflow: host обязателен, port 1..65535, пароль обязателен; findface: host + ff_camera_id>0, пара (host, ff_camera_id) уникальна; name уникально (409); id = name
-- `PUT /api/admin/cameras/{id}` — пустой/отсутствующий password = оставить прежний; смена type → 422; `DELETE /api/admin/cameras/{id}` (события остаются, камера становится архивной)
+- `POST /api/admin/cameras {name,type (обязателен),enabled,host,port,user,password,ff_camera_id}`; iflow: host обязателен, port 1..65535, пароль обязателен; findface: host + ff_camera_id>0, пара (host, ff_camera_id) уникальна; name среди активных уникально (409); id = name. Идентичность камеры = (name, type, host, ff_camera_id): POST точно такой же камеры, как удалённая (по снимку), возвращает её прежний id — история и списки номеров снова активны, снимок удаляется; иное подключение при совпадении id со снимком/активной/camera_id в БД событий без снимка → id «Название #2», #3… (name остаётся прежним; в URL id с «#» кодировать как %23)
+- `PUT /api/admin/cameras/{id}` — пустой/отсутствующий password = оставить прежний; смена type → 422; `DELETE /api/admin/cameras/{id}` (события остаются, камера становится архивной; снимок подключения без пароля пишется в `camera_history(id,name,type,host,port,ff_camera_id,deleted_at)`; камера сразу убирается из активной сессии — cameras_a/b, пустая сессия удаляется, в журнале ролей роль 'N')
 - `GET /api/admin/users` → `[{id,username,role,created_at}]`; `POST {username,password,role}`; `PUT /{id} {password?,role?}`; `DELETE /{id}` — нельзя удалить себя, удалить/понизить последнего админа (409); смена пароля/удаление сбрасывают сессии пользователя.
 
 ## Локальная БД бэкенда (SQLite, LOCAL_DB_PATH, stdlib sqlite3 или SQLAlchemy)
@@ -64,7 +64,7 @@ GET  /api/photo/{event_id}/image?n=0 → байты изображения (404 
 ## Списки камер (`/api/watch`, не зависит от сессии и ролей А/Б)
 
 Уникальный идентификатор камеры — её `id`/название (то, что пишется в колонку камеры событий), не IP.
-- `GET /api/watch/cameras` → `{active:[...], archived:[...]}`; в каждой `id,name,type (у active),events_count,last_seen,list_count`.
+- `GET /api/watch/cameras` → `{active:[...], archived:[...]}`; в каждой `id,name,type,host,ff_camera_id,events_count,last_seen,list_count`; у archived ещё `deleted_at`. Архивные — camera_id из БД событий, которых нет среди активных; name/type/host/ff_camera_id/deleted_at берутся из снимка, а если снимка нет (удалена до его появления) — name=id, остальное null.
   `archived` — камеры, у которых есть события в БД, но которых уже нет в настройке камер (удалены).
 - `GET /api/watch/{id}/list` → `{camera_id, plates}`; `PUT /api/watch/{id}/list {plates:[...]}` заменяет список
   (номера нормализуются, дубли убираются). Работает и для архивных камер.

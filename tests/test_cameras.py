@@ -58,7 +58,7 @@ def test_api_cameras_only_configured(client, rec):
     a1 = cams[0]
     assert a1["events_count"] == 2 and a1["name"] == "Зона А" and a1["host"] == "10.0.0.1"
     assert a1["last_seen"] and cams[1]["events_count"] == 0 and cams[1]["last_seen"] is None
-    assert all(set(c) == {"id", "name", "host", "type", "last_seen", "events_count"} for c in cams)
+    assert all(set(c) == {"id", "name", "host", "type", "ff_camera_id", "last_seen", "events_count"} for c in cams)
     assert "secret" not in json.dumps(cams)
     assert client.get("/api/config").json()["cameras_configured"] == 4
 

@@ -624,7 +624,7 @@ async function pollTick() {
   polling = true;
   const g = gen;
   try {
-    await Promise.all([S.historyLoaded ? pollLatest() : loadHistory(), refreshBlacklist()]);
+    await Promise.all([S.historyLoaded ? pollLatest() : loadHistory(), refreshBlacklist(), syncSession()]);
   } finally {
     polling = false;
     if (g === gen && S.session) scheduleTick();
@@ -755,8 +755,15 @@ $('#filter-clear').addEventListener('click', () => {
 /* ================= Списки камер (не зависит от сессии) ================= */
 const W = { active: [], archived: [], sel: null, items: [], more: false, loading: false, listText: '', dirty: false, timer: null };
 const WPAGE = 50;
-const wcamBtn = c => `<button class="wcam${W.sel === c.id ? ' on' : ''}" data-wcam="${esc(c.id)}"><span><span class="wn">${esc(c.name || c.id)}</span>` +
-  `<span class="ws">${c.id !== c.name ? esc(c.id) + ' · ' : ''}${c.events_count} ${plural(c.events_count, 'событие', 'события', 'событий')}</span></span>` +
+const wconn = c => {
+  const t = c.type === 'findface' ? 'FindFace Multi' : c.type === 'iflow' ? 'iFlow' : '';
+  if (!t) return 'подключение неизвестно';
+  return [t, c.host, c.ff_camera_id != null && c.type === 'findface' ? 'ID ' + c.ff_camera_id : ''].filter(Boolean).join(' · ');
+};
+const wname = c => c.name || c.id;
+const wcamBtn = c => `<button class="wcam${W.sel === c.id ? ' on' : ''}" data-wcam="${esc(c.id)}"><span><span class="wn">${esc(wname(c))}</span>` +
+  `<span class="ws wconn">${esc(wconn(c))}</span>` +
+  `<span class="ws">${wname(c) !== c.id ? esc(c.id) + ' · ' : ''}${c.events_count} ${plural(c.events_count, 'событие', 'события', 'событий')}</span></span>` +
   `<span class="badge">${c.list_count}</span></button>`;
 function renderWatchSide() {
   setHTML($('#w-active'), W.active.length ? W.active.map(wcamBtn).join('') : `<div class="wempty">${noCamsHTML()}</div>`);
@@ -774,7 +781,8 @@ function renderWatchBody() {
     return;
   }
   $('#w-cam-kind').textContent = W.archived.includes(cam) ? 'Архивная камера' : 'Камера';
-  $('#w-cam-title').textContent = cam.name || cam.id;
+  $('#w-cam-title').textContent = wname(cam);
+  $('#w-cam-conn').textContent = wconn(cam) + (wname(cam) !== cam.id ? ' · ' + cam.id : '') + (cam.deleted_at ? ' · удалена ' + fmtDate(cam.deleted_at) : '');
   $('#w-cam-count').textContent = cam.list_count;
   const row = e => `<div class="wrow"><span class="plate">${esc(e.plate)}</span><span class="wt">${esc(fmtTime(e.time))}` +
     (e.photo_url ? `<a href="${esc(e.photo_url)}" target="_blank" rel="noopener" title="Фото">фото</a>` : '') + '</span></div>';
@@ -856,7 +864,10 @@ async function loadAdminCams() {
   try {
     const l = await api('GET', '/api/admin/cameras');
     clrErr('admcams');
+    const prev = ADM.cams.map(c => c.id);
     ADM.cams = Array.isArray(l) ? l : []; ADM.camsLoaded = true;
+    const now = new Set(ADM.cams.map(c => String(c.id)));
+    prev.filter(id => !now.has(String(id))).forEach(purgeCamera);   // камера пропала (удалена в другом месте)
   } catch (e) { setErr('admcams', e, loadAdminCams); }
   renderAdminCams();
 }
@@ -884,10 +895,58 @@ function renderAdminCams() {
     return h + '</div>';
   }).join(''));
 }
-async function camsChanged() {
-  await loadAdminCams();
-  loadCameras(true);   // обновить список для «Настройки» и «Списков камер»
+/* убрать камеру из всего локального состояния (без запросов) */
+function purgeCamera(id) {
+  if (id == null) return;
+  id = String(id);
+  S.cameras = S.cameras.filter(c => String(c.id) !== id);
+  delete S.roles[id]; delete S.collapsed[id];
+  if (S.session) {
+    S.session.cameras_a = (S.session.cameras_a || []).filter(x => String(x) !== id);
+    S.session.cameras_b = (S.session.cameras_b || []).filter(x => String(x) !== id);
+  }
+  let n = 0;
+  for (const [k, ev] of Array.from(S.events)) {
+    if (String(ev.camera_id) === id) { S.events.delete(k); delete S.photoOpen[k]; n++; }
+  }
+  S.histOffset = Math.max(0, S.histOffset - n);
+  S.bl = S.bl.filter(r => String(r.camera_id) !== id);
+  S.excluded = S.excluded.filter(r => String(r.camera_id) !== id);
+  ADM.cams = ADM.cams.filter(c => String(c.id) !== id);
+  if (W.sel != null && String(W.sel) === id) { W.sel = null; W.items = []; W.more = false; W.dirty = false; }
+  W.active = W.active.filter(c => String(c.id) !== id);
+  W.archived = W.archived.filter(c => String(c.id) !== id);
 }
+/* сверить сессию с сервером: исчезла — «нет сессии», изменился состав камер — убрать лишние */
+async function syncSession() {
+  if (!S.session) return;
+  const g = gen;
+  let cur = null;
+  try { cur = await api('GET', '/api/session/current'); }
+  catch (e) {
+    if (g !== gen || !S.session) return;
+    if (e && (e.status === 404 || e.status === 409)) cur = null; else return;
+  }
+  if (g !== gen || !S.session) return;
+  if (!cur || cur.active === false) { sessionEnded(); if (S.view === 'monitor') go('setup'); return; }
+  const keep = new Set([].concat(cur.cameras_a || [], cur.cameras_b || []).map(String));
+  [].concat(S.session.cameras_a || [], S.session.cameras_b || []).forEach(id => { if (!keep.has(String(id))) purgeCamera(id); });
+  if (Array.isArray(cur.cameras_a)) S.session.cameras_a = cur.cameras_a;
+  if (Array.isArray(cur.cameras_b)) S.session.cameras_b = cur.cameras_b;
+  renderChrome();
+}
+/* единая точка: камеры добавлены/изменены/удалены — обновить все разделы */
+async function onCamerasChanged(removedId) {
+  if (removedId != null) {
+    purgeCamera(removedId);
+    renderAdminCams(); renderCams(); renderCamsB(); renderBlacklist(); renderWatchSide(); renderWatchBody();
+  }
+  await Promise.all([loadAdminCams(), loadCameras(true), syncSession()]);
+  if (S.session) await refreshBlacklist();
+  renderCams(); renderCamsB(); renderBlacklist();
+  if (S.view === 'watch') await watchCams();
+}
+const camsChanged = onCamerasChanged;
 $('#c-add').addEventListener('click', () => openCamModal(null));
 $('#c-list').addEventListener('click', async e => {
   const b = e.target.closest('[data-act]'); if (!b) return;
@@ -901,7 +960,7 @@ $('#c-list').addEventListener('click', async e => {
     try {
       await api('DELETE', `/api/admin/cameras/${encodeURIComponent(id)}`);
       ADM.delCam = null; ADM.busy = false;
-      await camsChanged();
+      await onCamerasChanged(id);
     } catch (er) { ADM.busy = false; pageErr('#c-err', er); renderAdminCams(); }
   }
 });
@@ -973,7 +1032,7 @@ $('#cam-form').addEventListener('submit', async e => {
     if (ADM.editing != null) await api('PUT', `/api/admin/cameras/${encodeURIComponent(ADM.editing)}`, body);
     else await api('POST', '/api/admin/cameras', body);
     closeCamModal();
-    await camsChanged();
+    await onCamerasChanged();
   } catch (er) { if (er.status !== 401) cmFail(er.message); }
   finally { cm.save.disabled = !ADM.modalType; }
 });

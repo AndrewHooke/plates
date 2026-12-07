@@ -43,7 +43,8 @@ class Camera:
         return self.host if self.port == 80 else f"{self.host}:{self.port}"
 
     def public(self) -> dict:
-        return {"id": self.id, "name": self.name, "host": self.host, "type": self.type}
+        return {"id": self.id, "name": self.name, "host": self.host, "type": self.type,
+                "ff_camera_id": self.ff_camera_id}
 
 
 def cameras_path() -> Path:

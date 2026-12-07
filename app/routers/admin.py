@@ -6,7 +6,7 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from .. import auth, local
+from .. import auth, db, local
 from .. import cameras as cameras_cfg
 
 router = APIRouter(prefix="/api/admin", dependencies=[Depends(auth.require_admin)])
@@ -82,8 +82,13 @@ def cameras_list():
 @router.post("/cameras")
 def cameras_create(body: CameraIn):
     d = _finish({**body.model_dump(), "password": body.password or ""}, creating=True)
-    d["id"] = d["name"]  # id = название при создании, дальше неизменяем
-    return _pub(_save(lambda: local.cameras_create(d)))
+    # id = название (при совпадении с архивной камерой иного подключения — «Название #N»;
+    # точно та же удалённая камера возвращает свой прежний id), дальше неизменяем
+    try:
+        ev_ids = db.event_camera_ids()
+    except db.DBUnavailable:
+        ev_ids = set()
+    return _pub(_save(lambda: local.cameras_create(d, ev_ids)))
 
 
 @router.put("/cameras/{camera_id}")

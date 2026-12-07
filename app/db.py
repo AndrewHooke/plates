@@ -129,21 +129,35 @@ def list_cameras(days: int) -> list[dict]:
     return out
 
 
+def event_camera_ids() -> set[str]:
+    """Все camera_id, встречающиеся в БД событий."""
+    s = get_settings()
+    t, cam = _ident(s.table), _ident(s.col_camera)
+    return {str(r["id"]) for r in _run(f"SELECT DISTINCT {cam} AS id FROM {t} WHERE {cam} IS NOT NULL", {})}
+
+
 def archived_cameras() -> list[dict]:
-    """Камеры, чьи события есть в БД, но которых нет в настройке камер (id = уникальное имя камеры)."""
+    """Камеры, чьи события есть в БД, но которых нет среди настроенных (id = camera_id события).
+    Подключение (name/type/host/ff_camera_id/deleted_at) — из снимка camera_history, если он есть;
+    у камер без снимка (удалены до его появления) type/host/ff_camera_id = null, name = id."""
+    from . import local
     s = get_settings()
     t, cam, tm = _ident(s.table), _ident(s.col_camera), _ident(s.col_time)
     rows = _run(f"SELECT {cam} AS id, MAX({tm}) AS last_seen, COUNT(*) AS cnt FROM {t} "
                 f"WHERE {cam} IS NOT NULL GROUP BY {cam}", {})
     known = set(cameras_cfg.configured_ids())
+    snaps = {h["id"]: h for h in local.camera_history_list()}
     out = []
     for r in rows:
         cid = str(r["id"])
         if cid in known:
             continue
         ls = parse_time(r["last_seen"])
-        out.append({"id": cid, "name": cid, "last_seen": ls.strftime("%Y-%m-%dT%H:%M:%S") if ls else None,
-                    "events_count": r["cnt"]})
+        h = snaps.get(cid)
+        out.append({"id": cid, "name": h["name"] if h else cid, "type": h["type"] if h else None,
+                    "host": h["host"] if h else None, "ff_camera_id": h["ff_camera_id"] if h else None,
+                    "last_seen": ls.strftime("%Y-%m-%dT%H:%M:%S") if ls else None,
+                    "events_count": r["cnt"], "deleted_at": local.iso(h["deleted_at"]) if h else None})
     out.sort(key=lambda x: x["last_seen"] or "", reverse=True)
     return out
 

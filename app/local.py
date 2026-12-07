@@ -44,6 +44,9 @@ CREATE TABLE IF NOT EXISTS cameras(
   port INTEGER NOT NULL DEFAULT 80, user TEXT NOT NULL DEFAULT 'admin', password TEXT NOT NULL DEFAULT '',
   enabled INTEGER NOT NULL DEFAULT 1, ff_camera_id INTEGER, created_at TEXT NOT NULL);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_cameras_ff ON cameras(host, ff_camera_id) WHERE type='findface';
+CREATE TABLE IF NOT EXISTS camera_history(
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL, host TEXT NOT NULL, port INTEGER,
+  ff_camera_id INTEGER, deleted_at TEXT NOT NULL);
 """
 
 
@@ -293,16 +296,43 @@ def _cam_check_unique(c, d: dict, exclude_id: str | None = None) -> None:
     for r in c.execute("SELECT id, name, host, ff_camera_id, type FROM cameras"):
         if r["id"] == exclude_id:
             continue
-        if r["name"] == d["name"] or (exclude_id is None and r["id"] == d["id"]):
+        if r["name"] == d["name"] or (exclude_id is None and r["id"] == d["name"]):
             raise Conflict("Камера с таким названием уже существует")
         if d["type"] == "findface" and r["type"] == "findface" and \
                 r["host"] == d["host"] and r["ff_camera_id"] == d["ff_camera_id"]:
             raise Conflict("Камера FindFace с таким сервером и номером уже добавлена")
 
 
-def cameras_create(d: dict) -> dict:
+def camera_history_list() -> list[dict]:
+    """Снимки удалённых камер (без пароля)."""
+    with conn() as c:
+        return [dict(r) for r in c.execute("SELECT * FROM camera_history")]
+
+
+def _same_connection(a: dict, b: dict) -> bool:
+    """Идентичность камеры: (название, тип, host, ff_camera_id)."""
+    return (a["name"], a["type"], a["host"], a["ff_camera_id"]) == (b["name"], b["type"], b["host"], b["ff_camera_id"])
+
+
+def cameras_create(d: dict, event_camera_ids: set[str] | frozenset[str] = frozenset()) -> dict:
+    """Создаёт камеру; d["id"] выбирается здесь. Точно та же камера, что была удалена (по снимку) —
+    прежний id (история возвращается из архива). Иначе id = название, а при конфликте с активной камерой,
+    снимком или camera_id в БД событий (event_camera_ids — id без снимка) — «Название #2», #3…"""
     with conn() as c:
         _cam_check_unique(c, d)
+        snaps = [dict(r) for r in c.execute("SELECT * FROM camera_history")]
+        same = next((s for s in snaps if _same_connection(s, d)), None)
+        if same:
+            d["id"] = same["id"]
+            c.execute("DELETE FROM camera_history WHERE id=?", (same["id"],))
+        else:
+            busy = {r[0] for r in c.execute("SELECT id FROM cameras")} | {s["id"] for s in snaps} \
+                | set(event_camera_ids)
+            cid, n = d["name"], 1
+            while cid in busy:
+                n += 1
+                cid = f"{d['name']} #{n}"
+            d["id"] = cid
         c.execute("INSERT INTO cameras VALUES (?,?,?,?,?,?,?,?,?,?)",
                   (d["id"], d["name"], d["type"], d["host"], d["port"], d["user"], d["password"],
                    int(d["enabled"]), d["ff_camera_id"], now_s()))
@@ -322,8 +352,30 @@ def cameras_update(camera_id: str, d: dict) -> dict | None:
 
 
 def cameras_delete(camera_id: str) -> bool:
+    """Удаляет камеру, сохраняя снимок подключения (без пароля), и убирает её из активной сессии;
+    в журнале ролей камера помечается 'N' (старые записи остаются за своей группой)."""
     with conn() as c:
-        return c.execute("DELETE FROM cameras WHERE id=?", (camera_id,)).rowcount > 0
+        r = c.execute("SELECT * FROM cameras WHERE id=?", (camera_id,)).fetchone()
+        if not r:
+            return False
+        c.execute("INSERT OR REPLACE INTO camera_history VALUES (?,?,?,?,?,?,?)",
+                  (r["id"], r["name"], r["type"], r["host"], r["port"], r["ff_camera_id"], now_s()))
+        c.execute("DELETE FROM cameras WHERE id=?", (camera_id,))
+        s = c.execute("SELECT * FROM session WHERE id=1").fetchone()
+        if s:
+            a = [x for x in json.loads(s["cameras_a"]) if x != camera_id]
+            b = [x for x in json.loads(s["cameras_b"]) if x != camera_id]
+            if not a and not b:
+                c.execute("DELETE FROM session")
+            else:
+                c.execute("UPDATE session SET cameras_a=?, cameras_b=? WHERE id=1",
+                          (json.dumps(a), json.dumps(b)))
+        last = c.execute("SELECT role FROM role_log WHERE camera_id=? ORDER BY since DESC LIMIT 1",
+                         (camera_id,)).fetchone()
+        if last and last["role"] != "N":
+            c.execute("INSERT OR REPLACE INTO role_log VALUES (?,?,?)",
+                      (camera_id, "N", datetime.now().strftime(_FMT + ".%f")))
+    return True
 
 
 def cameras_seed(rows: list[dict]) -> None:
