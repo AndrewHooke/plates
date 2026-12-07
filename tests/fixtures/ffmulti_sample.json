@@ -1,0 +1,332 @@
+[
+ {
+  "acknowledged": true,
+  "acknowledged_by": 0,
+  "acknowledged_date": "2026-12-07T13:42:52+03:00",
+  "acknowledged_reaction": "",
+  "backward_line_crossing": false,
+  "bs_type": "overall",
+  "camera": {
+   "active": true,
+   "address": "",
+   "angle_of_view": null,
+   "azimuth": null,
+   "body_threshold": null,
+   "car_threshold": null,
+   "comment": "",
+   "created_date": "2026-02-17T18:16:47.429490+03:00",
+   "external_detector": false,
+   "external_detector_settings": {},
+   "external_detector_token": null,
+   "external_vms": null,
+   "external_vms_camera_id": null,
+   "face_threshold": null,
+   "frame_height": 1080,
+   "frame_width": 1920,
+   "group": 22,
+   "health_status": {
+    "code": "green",
+    "code_desc": "{\"msg\": \"Everything is OK\", \"args\": []}",
+    "enabled": true,
+    "msg": "",
+    "statistic": {
+     "decoding_soft_errors": 0,
+     "extractors": {},
+     "faces_failed": 0,
+     "faces_not_posted": 0,
+     "faces_posted": 0,
+     "frame_height": 1080,
+     "frame_width": 1920,
+     "frames_dropped": 0,
+     "frames_imotion_skipped": 0,
+     "frames_processed": 642,
+     "job_starts": 19,
+     "last_stream_timestamp": 32.065,
+     "objects": {},
+     "processed_duration": 32.065,
+     "processing_fps": 20.467836
+    },
+    "status": "INPROGRESS"
+   },
+   "id": 140,
+   "latitude": null,
+   "longitude": null,
+   "meta": {},
+   "modified_date": "2026-10-05T13:31:31.805209+03:00",
+   "name": "КПП 2",
+   "onvif_camera": null,
+   "pitch": null,
+   "router_url": null,
+   "screenshot": "http://192.168.66.104/cameras/140/screenshot/",
+   "single_pass": false,
+   "stream_settings": {
+    "detectors": {
+     "body": {
+      "filter_max_size": 8192,
+      "filter_min_quality": 0.6,
+      "filter_min_size": 70,
+      "filter_track_min_duration_frames": 1,
+      "fullframe_crop_rot": false,
+      "fullframe_use_png": false,
+      "jpeg_quality": 75,
+      "overall_only": true,
+      "post_best_track_frame": true,
+      "post_best_track_normalize": true,
+      "post_first_track_frame": false,
+      "post_last_track_frame": false,
+      "realtime_post_every_interval": false,
+      "realtime_post_first_immediately": false,
+      "realtime_post_interval": 1.0,
+      "roi": "",
+      "track_deep_sort_filter_unconfirmed_tracks": true,
+      "track_deep_sort_matching_threshold": 0.65,
+      "track_interpolate_bboxes": true,
+      "track_max_duration_frames": 1000,
+      "track_miss_interval": 1,
+      "track_overlap_threshold": 0.25,
+      "track_send_history": false,
+      "tracker_type": "simple_iou"
+     },
+     "car": {
+      "filter_max_size": 8192,
+      "filter_min_quality": 0.1,
+      "filter_min_size": 50,
+      "filter_track_min_duration_frames": 1,
+      "fullframe_crop_rot": false,
+      "fullframe_use_png": false,
+      "jpeg_quality": 75,
+      "overall_only": true,
+      "post_best_track_frame": true,
+      "post_best_track_normalize": true,
+      "post_first_track_frame": false,
+      "post_last_track_frame": false,
+      "realtime_post_every_interval": false,
+      "realtime_post_first_immediately": false,
+      "realtime_post_interval": 1.0,
+      "roi": "",
+      "track_deep_sort_filter_unconfirmed_tracks": true,
+      "track_deep_sort_matching_threshold": 0.65,
+      "track_interpolate_bboxes": true,
+      "track_max_duration_frames": 1000,
+      "track_miss_interval": 1,
+      "track_overlap_threshold": 0.25,
+      "track_send_history": false,
+      "tracker_type": "simple_iou"
+     },
+     "face": null
+    },
+    "disable_drops": false,
+    "enable_liveness": false,
+    "enable_recorder": false,
+    "ffmpeg_format": "",
+    "ffmpeg_params": [],
+    "imotion_threshold": 0.0,
+    "play_speed": -1.0,
+    "record_audio": false,
+    "rot": "1309x800+228+236",
+    "router_timeout_ms": 15000,
+    "router_verify_ssl": true,
+    "start_stream_timestamp": 0,
+    "stream_data_filter": "",
+    "use_rtsp_time": true,
+    "use_stream_timestamp": false,
+    "video_transform": ""
+   },
+   "url": "rtsp://admin:KmCam43@192.168.67.7:554/live/main",
+   "vms_cleanup_settings": {
+    "archive_cleanup_age": null,
+    "between_tracks_cleanup_start_age": null,
+    "cleanup_archive": null,
+    "cleanup_between_tracks": null,
+    "cleanup_threshold": null,
+    "keep_event_before_after": null,
+    "keep_event_types": null
+   }
+  },
+  "camera_group": {
+   "active": true,
+   "body_threshold": 0.0,
+   "car_threshold": 0.0,
+   "comment": "Киров, К-Маркса, 4 а",
+   "created_date": "2025-07-04T11:52:34.306383+03:00",
+   "deduplicate": true,
+   "deduplicateDelay": 15,
+   "face_threshold": 0.0,
+   "id": 22,
+   "labels": {
+    "КМ": "true"
+   },
+   "modified_date": "2025-07-08T12:29:41.749380+03:00",
+   "name": "КМ"
+  },
+  "case": null,
+  "cluster_confidence": 0.0,
+  "confidence": 0.0,
+  "created_date": "2026-12-07T13:42:52+03:00",
+  "detector_params": {
+   "cam_id": "ffsec-camera:140",
+   "end_of_track": true,
+   "labels": {
+    "КМ": "true"
+   },
+   "track": {
+    "car": {
+     "best": {
+      "bbox": [
+       588,
+       251,
+       1218,
+       758
+      ],
+      "full_frame": "multipart:photo",
+      "normalized": "multipart:normalized",
+      "quality": 1.0,
+      "timestamp": "2026-12-07T10:42:52.175Z"
+     },
+     "first": {
+      "bbox": [
+       279,
+       235,
+       930,
+       454
+      ],
+      "quality": 0.1417236328125,
+      "timestamp": "2026-12-07T10:42:28.167Z"
+     },
+     "last": {
+      "bbox": [
+       214,
+       405,
+       325,
+       1028
+      ],
+      "quality": 0.000750541687011,
+      "timestamp": "2026-12-07T10:42:54.719Z"
+     }
+    },
+    "first_timestamp": "2026-12-07T10:42:28.167Z",
+    "id": "car_car_743879c85150-407",
+    "last_timestamp": "2026-12-07T10:42:54.719Z"
+   },
+   "track_duration_seconds": 26.59100000000035,
+   "track_objects": [
+    "car"
+   ]
+  },
+  "episode": null,
+  "event_model_class": "event_created",
+  "external_detector": false,
+  "features": {
+   "body": {
+    "confidence": 0.914488,
+    "name": "suv"
+   },
+   "category": {
+    "confidence": 0.988188,
+    "name": "B"
+   },
+   "color": {
+    "confidence": 0.534094,
+    "name": "black"
+   },
+   "license_plate_country": {
+    "confidence": 0.98667,
+    "name": "RU"
+   },
+   "license_plate_number": {
+    "bbox": {
+     "bottom": 606,
+     "left": 782,
+     "right": 938,
+     "top": 569
+    },
+    "confidence": 0.997912,
+    "name": "C157OX43"
+   },
+   "make": {
+    "confidence": 0.940178,
+    "name": "chevrolet"
+   },
+   "model": {
+    "confidence": 0.923642,
+    "name": "chevrolet/2123_niva"
+   },
+   "orientation": {
+    "confidence": 0.914278,
+    "name": "front"
+   },
+   "special_vehicle_type": {
+    "confidence": 0.901906,
+    "name": "not_special"
+   },
+   "weight_type": {
+    "confidence": 0.80686,
+    "name": "B_light"
+   }
+  },
+  "frame_coords_bottom": 758,
+  "frame_coords_left": 588,
+  "frame_coords_right": 1218,
+  "frame_coords_top": 251,
+  "fullframe": "http://192.168.66.104/uploads/event/car/2026/12/07/13/42/134255_car_full_frame_1NnqZN.jpg",
+  "id": "4822819249079478071",
+  "latitude": null,
+  "license_plate_thumbnail": "http://192.168.66.104/uploads/event/car/2026/12/07/13/42/134255_car_license_plate_thumbnail_0yZ3BN.jpg",
+  "line": null,
+  "line_crossing_direction": "",
+  "longitude": null,
+  "looks_like_confidence": null,
+  "matched": false,
+  "matched_card": null,
+  "matched_cluster": null,
+  "matched_lists": [
+   {
+    "acknowledge": false,
+    "active": true,
+    "body_threshold": null,
+    "camera_groups": [],
+    "car_threshold": null,
+    "collect_location": false,
+    "color": "ffffff",
+    "comment": "Default list for unmatched events",
+    "created_date": "2025-07-02T11:58:49.882287+03:00",
+    "face_threshold": null,
+    "id": -1,
+    "ignore_events": false,
+    "modified_date": "2025-07-02T11:58:49.882301+03:00",
+    "name": "Unmatched",
+    "notify": false,
+    "origin": "ffsecurity",
+    "send_events_to_external_vms": false
+   }
+  ],
+  "matched_object": "",
+  "meta": {},
+  "object_type": "car",
+  "quality": 1.0,
+  "thumbnail": "http://192.168.66.104/uploads/event/car/2026/12/07/13/42/134255_car_thumbnail_MJJ3Bd.jpg",
+  "video_archive": null,
+  "webhook": {
+   "active": true,
+   "batch_size": 1,
+   "created_by": null,
+   "created_date": "2026-12-07T13:28:01.440156+03:00",
+   "filters": {
+    "car_events": {
+     "camera_groups": [
+      22
+     ],
+     "cameras": [
+      140
+     ]
+    }
+   },
+   "id": 22,
+   "modified_date": "2026-12-07T13:29:26.767786+03:00",
+   "name": "тест светофор",
+   "send_attempts": 10,
+   "url": "http://192.168.1.242:8189"
+  },
+  "webhook_type": "car_events"
+ }
+]

@@ -32,7 +32,23 @@ CREATE TABLE IF NOT EXISTS journal(
   reviewed_by TEXT, reviewed_at TEXT, created_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS ix_journal_cam_time ON journal(camera_id, event_time);
 CREATE INDEX IF NOT EXISTS ix_journal_created ON journal(created_at);
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS users(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('admin','user')), created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS auth_sessions(
+  token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS ix_auth_sessions_user ON auth_sessions(user_id);
+CREATE TABLE IF NOT EXISTS cameras(
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL DEFAULT 'iflow', host TEXT NOT NULL,
+  port INTEGER NOT NULL DEFAULT 80, user TEXT NOT NULL DEFAULT 'admin', password TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1, ff_camera_id INTEGER, created_at TEXT NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_cameras_ff ON cameras(host, ff_camera_id) WHERE type='findface';
 """
+
+
+class Conflict(Exception):
+    """Нарушение уникальности / бизнес-правила (роутер превращает в HTTP 409)."""
 
 
 @contextmanager
@@ -240,10 +256,189 @@ def journal_resolve(event_id: int, verdict: str, reviewer: str) -> dict | None:
     return event_dict(r)
 
 
+# ---------- meta ----------
+def meta_get(key: str) -> str | None:
+    with conn() as c:
+        r = c.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+    return r["value"] if r else None
+
+
+def meta_set(key: str, value: str) -> None:
+    with conn() as c:
+        c.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", (key, value))
+
+
+# ---------- камеры (настройка хранится в БД приложения) ----------
+_CAM_COLS = ("id", "name", "type", "host", "port", "user", "password", "enabled", "ff_camera_id")
+
+
+def _cam_row(r) -> dict:
+    d = {k: r[k] for k in _CAM_COLS}
+    d["enabled"] = bool(d["enabled"])
+    return d
+
+
+def cameras_list() -> list[dict]:
+    with conn() as c:
+        return [_cam_row(r) for r in c.execute("SELECT * FROM cameras ORDER BY rowid")]
+
+
+def cameras_get(camera_id: str) -> dict | None:
+    with conn() as c:
+        r = c.execute("SELECT * FROM cameras WHERE id=?", (camera_id,)).fetchone()
+    return _cam_row(r) if r else None
+
+
+def _cam_check_unique(c, d: dict, exclude_id: str | None = None) -> None:
+    for r in c.execute("SELECT id, name, host, ff_camera_id, type FROM cameras"):
+        if r["id"] == exclude_id:
+            continue
+        if r["name"] == d["name"] or (exclude_id is None and r["id"] == d["id"]):
+            raise Conflict("Камера с таким названием уже существует")
+        if d["type"] == "findface" and r["type"] == "findface" and \
+                r["host"] == d["host"] and r["ff_camera_id"] == d["ff_camera_id"]:
+            raise Conflict("Камера FindFace с таким сервером и номером уже добавлена")
+
+
+def cameras_create(d: dict) -> dict:
+    with conn() as c:
+        _cam_check_unique(c, d)
+        c.execute("INSERT INTO cameras VALUES (?,?,?,?,?,?,?,?,?,?)",
+                  (d["id"], d["name"], d["type"], d["host"], d["port"], d["user"], d["password"],
+                   int(d["enabled"]), d["ff_camera_id"], now_s()))
+    return d
+
+
+def cameras_update(camera_id: str, d: dict) -> dict | None:
+    """Обновляет все поля, кроме id и type. None — камеры нет."""
+    with conn() as c:
+        if not c.execute("SELECT 1 FROM cameras WHERE id=?", (camera_id,)).fetchone():
+            return None
+        _cam_check_unique(c, d, exclude_id=camera_id)
+        c.execute("UPDATE cameras SET name=?, host=?, port=?, user=?, password=?, enabled=?, ff_camera_id=? "
+                  "WHERE id=?", (d["name"], d["host"], d["port"], d["user"], d["password"],
+                                 int(d["enabled"]), d["ff_camera_id"], camera_id))
+    return cameras_get(camera_id)
+
+
+def cameras_delete(camera_id: str) -> bool:
+    with conn() as c:
+        return c.execute("DELETE FROM cameras WHERE id=?", (camera_id,)).rowcount > 0
+
+
+def cameras_seed(rows: list[dict]) -> None:
+    """Разовый импорт камер из cameras.json и выставление флага cameras_seeded (одной транзакцией)."""
+    with conn() as c:
+        if c.execute("SELECT 1 FROM meta WHERE key='cameras_seeded'").fetchone():
+            return
+        ts = now_s()
+        for d in rows:
+            c.execute("INSERT OR IGNORE INTO cameras VALUES (?,?,?,?,?,?,?,?,?,?)",
+                      (d["id"], d["name"], d["type"], d["host"], d["port"], d["user"], d["password"],
+                       int(d["enabled"]), d["ff_camera_id"], ts))
+        c.execute("INSERT OR REPLACE INTO meta VALUES ('cameras_seeded','1')")
+
+
+# ---------- пользователи и сессии входа ----------
+def _user(r) -> dict:
+    return {"id": r["id"], "username": r["username"], "role": r["role"], "created_at": iso(r["created_at"])}
+
+
+def users_count() -> int:
+    with conn() as c:
+        return c.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+
+
+def users_list() -> list[dict]:
+    with conn() as c:
+        return [_user(r) for r in c.execute("SELECT * FROM users ORDER BY id")]
+
+
+def users_get(user_id: int) -> dict | None:
+    with conn() as c:
+        r = c.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+    return _user(r) if r else None
+
+
+def users_get_by_name(username: str) -> dict | None:
+    """Со столбцом password_hash (только для проверки входа)."""
+    with conn() as c:
+        r = c.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+    return {**_user(r), "password_hash": r["password_hash"]} if r else None
+
+
+def users_create(username: str, password_hash: str, role: str, only_if_empty: bool = False) -> dict | None:
+    """Conflict — логин занят. None — only_if_empty и пользователи уже есть."""
+    with conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        if only_if_empty and c.execute("SELECT 1 FROM users").fetchone():
+            return None
+        try:
+            cur = c.execute("INSERT INTO users(username,password_hash,role,created_at) VALUES (?,?,?,?)",
+                            (username, password_hash, role, now_s()))
+        except sqlite3.IntegrityError:
+            raise Conflict("Пользователь с таким логином уже существует") from None
+        r = c.execute("SELECT * FROM users WHERE id=?", (cur.lastrowid,)).fetchone()
+    return _user(r)
+
+
+def _admins_left(c, exclude_id: int) -> int:
+    return c.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND id<>?", (exclude_id,)).fetchone()[0]
+
+
+def users_update(user_id: int, password_hash: str | None = None, role: str | None = None) -> dict | None:
+    with conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        r = c.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+        if not r:
+            return None
+        if role and role != "admin" and r["role"] == "admin" and _admins_left(c, user_id) == 0:
+            raise Conflict("Нельзя понизить последнего администратора")
+        if password_hash:
+            c.execute("UPDATE users SET password_hash=? WHERE id=?", (password_hash, user_id))
+            c.execute("DELETE FROM auth_sessions WHERE user_id=?", (user_id,))
+        if role:
+            c.execute("UPDATE users SET role=? WHERE id=?", (role, user_id))
+        r = c.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+    return _user(r)
+
+
+def users_delete(user_id: int) -> bool:
+    with conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        r = c.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+        if not r:
+            return False
+        if r["role"] == "admin" and _admins_left(c, user_id) == 0:
+            raise Conflict("Нельзя удалить последнего администратора")
+        c.execute("DELETE FROM auth_sessions WHERE user_id=?", (user_id,))
+        c.execute("DELETE FROM users WHERE id=?", (user_id,))
+    return True
+
+
+def auth_session_create(token_hash: str, user_id: int, days: int) -> None:
+    with conn() as c:
+        c.execute("INSERT INTO auth_sessions VALUES (?,?,?,?)",
+                  (token_hash, user_id, now_s(), (datetime.now() + timedelta(days=days)).strftime(_FMT)))
+
+
+def auth_session_user(token_hash: str) -> dict | None:
+    with conn() as c:
+        r = c.execute("SELECT u.* FROM auth_sessions s JOIN users u ON u.id=s.user_id "
+                      "WHERE s.token_hash=? AND s.expires_at > ?", (token_hash, now_s())).fetchone()
+    return _user(r) if r else None
+
+
+def auth_session_delete(token_hash: str) -> None:
+    with conn() as c:
+        c.execute("DELETE FROM auth_sessions WHERE token_hash=?", (token_hash,))
+
+
 # ---------- очистка ----------
 def cleanup() -> dict:
     border = (datetime.now() - timedelta(days=RETENTION_DAYS)).strftime(_FMT)
     with conn() as c:
         e = c.execute("DELETE FROM excluded WHERE excluded_at < ?", (border,)).rowcount
         j = c.execute("DELETE FROM journal WHERE created_at < ?", (border,)).rowcount
+        c.execute("DELETE FROM auth_sessions WHERE expires_at < ?", (now_s(),))
     return {"excluded": e, "journal": j}

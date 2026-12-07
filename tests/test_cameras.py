@@ -63,7 +63,7 @@ def test_api_cameras_only_configured(client, rec):
     a1 = cams[0]
     assert a1["events_count"] == 2 and a1["name"] == "Зона А" and a1["host"] == "10.0.0.1"
     assert a1["last_seen"] and cams[1]["events_count"] == 0 and cams[1]["last_seen"] is None
-    assert all(set(c) == {"id", "name", "host", "last_seen", "events_count"} for c in cams)
+    assert all(set(c) == {"id", "name", "host", "type", "last_seen", "events_count"} for c in cams)
     assert "secret" not in json.dumps(cams)
     assert client.get("/api/config").json()["cameras_configured"] == 4
 
@@ -88,17 +88,20 @@ def test_unconfigured_events_hidden(client, rec, session):
 
 def test_empty_config(client, rec, tmp_path, monkeypatch):
     (tmp_path / "cameras.json").unlink()
+    monkeypatch.setenv("LOCAL_DB_PATH", str(tmp_path / "fresh.db"))  # чистая БД: сидировать нечем
     from fastapi.testclient import TestClient
     from app.main import app
     with TestClient(app) as c:
+        c.post("/api/auth/setup", json={"username": "admin", "password": "secret1"})
         assert c.get("/api/cameras").json() == []
         assert c.get("/api/config").json()["cameras_configured"] == 0
         assert c.post("/api/session", json={"cameras_a": ["A1"], "cameras_b": ["B1"],
                                             "lookback_minutes": 5}).status_code == 422
 
 
-def test_bad_config_stops_startup(client, tmp_path):
+def test_bad_config_stops_startup(client, tmp_path, monkeypatch):
     (tmp_path / "cameras.json").write_text('{"cameras":[{"id":"X"}]}')
+    monkeypatch.setenv("LOCAL_DB_PATH", str(tmp_path / "fresh.db"))  # флаг сидирования ещё не стоит
     from fastapi.testclient import TestClient
     from app.main import app
     with pytest.raises(CameraConfigError, match="host"):

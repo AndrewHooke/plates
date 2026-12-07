@@ -10,7 +10,34 @@
 <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
-<div id="app">
+<div id="auth" class="auth" hidden>
+  <div class="auth-wrap">
+    <div class="auth-logo">
+      <svg width="30" height="46" viewBox="0 0 22 34" aria-hidden="true">
+        <rect x="1" y="1" width="20" height="32" rx="6" fill="var(--bg-surface)" stroke="var(--border-strong)" stroke-width="1"></rect>
+        <circle cx="11" cy="8" r="4.2" fill="var(--accent-red)"></circle>
+        <circle cx="11" cy="17" r="4.2" fill="var(--accent-yellow)"></circle>
+        <circle cx="11" cy="26" r="4.2" fill="var(--accent-green)"></circle>
+      </svg>
+      <div class="auth-brand"><span class="brand-name">Светофор</span><span class="brand-sub">Биобезопасность · АЧС</span></div>
+    </div>
+    <form id="auth-form" class="card auth-card" novalidate>
+      <h2 class="h2" id="auth-title">Вход</h2>
+      <p class="pdesc auth-sub" id="auth-sub" hidden></p>
+      <label class="fld"><span class="cap">Логин</span><input id="auth-user" class="stf-in fin" autocomplete="username" autocapitalize="off" spellcheck="false"></label>
+      <label class="fld"><span class="cap">Пароль</span><input id="auth-pass" class="stf-in fin" type="password" autocomplete="current-password"></label>
+      <label class="fld" id="auth-pass2-wrap" hidden><span class="cap">Повтор пароля</span><input id="auth-pass2" class="stf-in fin" type="password" autocomplete="new-password"></label>
+      <div class="form-err" id="auth-err" role="alert" hidden></div>
+      <button type="submit" class="primary auth-go" id="auth-go">Войти</button>
+    </form>
+    <div class="card auth-card auth-fail" id="auth-fail" hidden>
+      <div class="form-err" id="auth-fail-msg" role="alert"></div>
+      <button type="button" class="primary auth-go" id="auth-retry"><i class="ti ti-refresh"></i>Повторить</button>
+    </div>
+  </div>
+</div>
+
+<div id="app" hidden>
 
   <aside class="sidebar">
     <div class="brand">
@@ -30,9 +57,16 @@
       <button class="nav-btn" data-nav="setup" title="Конфигурация сессии" aria-label="Конфигурация"><i class="ti ti-settings"></i><span class="lbl">Настройка</span></button>
       <button class="nav-btn" data-nav="monitor" title="Мониторинг: камеры Б и чёрный список" aria-label="Мониторинг"><i class="ti ti-eye"></i><span class="lbl nav-bl">Мониторинг <span class="badge js-active-count">0</span></span></button>
       <button class="nav-btn" data-nav="watch" title="Списки номеров по камерам" aria-label="Списки камер"><i class="ti ti-device-cctv"></i><span class="lbl">Списки камер</span></button>
+      <button class="nav-btn admin-only" data-nav="cameras" title="Настройка камер (администратор)" aria-label="Камеры" hidden><i class="ti ti-camera"></i><span class="lbl">Камеры</span></button>
+      <button class="nav-btn admin-only" data-nav="users" title="Пользователи (администратор)" aria-label="Пользователи" hidden><i class="ti ti-shield-check"></i><span class="lbl">Пользователи</span></button>
     </nav>
 
     <div class="side-foot">
+      <div class="user-box" id="user-box" hidden>
+        <span class="user-ava" id="user-ava"></span>
+        <span class="lbl user-txt"><span class="user-name" id="user-name"></span><span class="user-role" id="user-role"></span></span>
+      </div>
+      <button class="foot-btn js-logout" id="logout-btn" title="Выйти" aria-label="Выйти" hidden><i class="ti ti-arrow-back-up"></i><span class="lbl">Выйти</span></button>
       <div class="side-pill"><span class="dot9 js-pill-dot"></span><span class="lbl js-pill-text">Не настроена</span></div>
       <button class="foot-btn js-theme" title="Сменить тему" aria-label="Сменить тему"><i class="ti ti-sun js-theme-icon"></i><span class="lbl js-theme-label">Светлая тема</span></button>
       <button class="foot-btn js-collapse" title="Свернуть меню" aria-label="Свернуть меню"><i class="ti ti-layout-sidebar-left-collapse js-collapse-icon"></i><span class="lbl">Свернуть</span></button>
@@ -135,7 +169,7 @@
           </div>
           <div id="banner-box"></div>
           <div id="cams-b-list" class="cams-b-list"></div>
-          <div class="loadmore-row"><button id="load-more" class="primary" hidden><i class="ti ti-chevrons-down"></i>Загрузить далее</button></div>
+          <div class="loadmore-row"><button id="load-more" class="primary" hidden><i class="ti ti-chevron-down"></i>Загрузить далее</button></div>
         </div>
 
         <!-- вкладка А -->
@@ -171,16 +205,16 @@
       <div id="v-watch" class="view watch" hidden>
         <div class="watch-grid">
           <aside class="card watch-side">
-            <div class="cap">Камеры из конфига</div>
+            <div class="cap">Камеры</div>
             <div id="w-active"></div>
             <div class="cap w-arch-cap" id="w-arch-cap" hidden>Архивные камеры</div>
             <div id="w-archived"></div>
           </aside>
           <section class="watch-main">
             <div id="w-empty" class="empty-state" hidden>
-              <div class="es-ico"><i class="ti ti-camera-off"></i></div>
+              <div class="es-ico"><i class="ti ti-device-cctv"></i></div>
               <div class="es-t" id="w-empty-t">Камер нет</div>
-              <div class="es-s" id="w-empty-s">Добавьте камеры в cameras.json — они появятся здесь.</div>
+              <div class="es-s" id="w-empty-s">Камер пока нет.</div>
             </div>
             <div id="w-body" hidden>
               <div class="card wl-card">
@@ -188,20 +222,83 @@
                   <span class="badge" id="w-cam-count">0</span></div>
                 <p class="pdesc">Список номеров этой камеры — по одному в строке или через запятую. По нему события камеры делятся на два столбца.</p>
                 <textarea id="w-list" class="stf-in wl-text mono" rows="5" spellcheck="false" placeholder="A111AA77&#10;B222BB77"></textarea>
-                <div class="wl-actions"><button id="w-save" class="primary"><i class="ti ti-device-floppy"></i>Сохранить список</button><span id="w-saved" class="wl-saved" hidden></span></div>
+                <div class="wl-actions"><button id="w-save" class="primary"><i class="ti ti-check"></i>Сохранить список</button><span id="w-saved" class="wl-saved" hidden></span></div>
               </div>
               <div class="wcols">
                 <div class="card wcol"><div class="wcol-h in"><i class="ti ti-circle-check"></i>Номер из списка <span class="badge" id="w-n-in">0</span></div><div id="w-in"></div></div>
                 <div class="card wcol"><div class="wcol-h out"><i class="ti ti-circle-x"></i>Номера нет в списке <span class="badge" id="w-n-out">0</span></div><div id="w-out"></div></div>
               </div>
-              <div class="loadmore-row"><button id="w-more" class="primary" hidden><i class="ti ti-chevrons-down"></i>Загрузить далее</button></div>
+              <div class="loadmore-row"><button id="w-more" class="primary" hidden><i class="ti ti-chevron-down"></i>Загрузить далее</button></div>
             </div>
           </section>
         </div>
       </div>
 
+      <!-- ===== Камеры (администратор) ===== -->
+      <div id="v-cameras" class="view adm" hidden>
+        <div class="adm-head">
+          <p class="lead">Источники видеопотока. Здесь камеры добавляются, меняются и отключаются — править файл конфигурации не нужно.</p>
+          <button class="primary" id="c-add"><i class="ti ti-plus"></i>Добавить камеру</button>
+        </div>
+        <div class="form-err" id="c-err" role="alert" hidden></div>
+        <div class="card" id="c-list"></div>
+      </div>
+
+      <!-- ===== Пользователи (администратор) ===== -->
+      <div id="v-users" class="view adm" hidden>
+        <form class="card adm-form" id="u-form" novalidate>
+          <div class="cap">Новый пользователь</div>
+          <div class="adm-formrow">
+            <label class="fld"><span class="cap">Логин</span><input id="u-name" class="stf-in fin" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+            <label class="fld"><span class="cap">Пароль</span><input id="u-pass" class="stf-in fin" type="password" autocomplete="new-password"></label>
+            <label class="fld"><span class="cap">Роль</span><select id="u-role" class="fin"><option value="user">Пользователь</option><option value="admin">Администратор</option></select></label>
+            <button type="submit" class="primary" id="u-add"><i class="ti ti-plus"></i>Добавить</button>
+          </div>
+          <div class="form-err" id="u-add-err" role="alert" hidden></div>
+        </form>
+        <div class="form-err" id="u-err" role="alert" hidden></div>
+        <div class="card" id="u-list"></div>
+      </div>
+
     </main>
   </div>
+</div>
+
+<!-- модальное окно камеры -->
+<div id="cam-modal" class="modal-back" hidden>
+  <form class="modal card" id="cam-form" novalidate>
+    <div class="modal-h"><h3 class="h3" id="cm-title">Добавить камеру</h3><button type="button" class="errx modal-x" id="cm-close" title="Закрыть" aria-label="Закрыть"><i class="ti ti-x"></i></button></div>
+    <div class="cap">Шаг 1 · тип API</div>
+    <div class="seg" id="cm-type" role="radiogroup" aria-label="Тип API">
+      <button type="button" class="seg-b" role="radio" aria-checked="false" data-type="iflow"><b>iFlow</b><span>Приложение опрашивает камеру по ISAPI</span></button>
+      <button type="button" class="seg-b" role="radio" aria-checked="false" data-type="findface"><b>FindFace Multi</b><span>Сервер FindFace присылает вебхуки</span></button>
+    </div>
+    <div class="pdesc cm-lock" id="cm-lock" hidden>Тип нельзя изменить после создания.</div>
+    <div id="cm-fields" hidden>
+      <div class="cap cm-step">Шаг 2 · параметры</div>
+      <label class="fld"><span class="cap">Название</span><input id="cm-name" class="stf-in fin" autocomplete="off" placeholder="Например, Въезд север"></label>
+      <div data-for="iflow">
+        <div class="fld2">
+          <label class="fld"><span class="cap">IP-адрес камеры</span><input id="cm-host-i" class="stf-in fin mono" autocomplete="off" placeholder="192.168.1.64" spellcheck="false"></label>
+          <label class="fld fld-port"><span class="cap">Порт</span><input id="cm-port" class="stf-in fin mono" type="number" min="1" max="65535" value="80"></label>
+        </div>
+        <div class="fld2">
+          <label class="fld"><span class="cap">Логин</span><input id="cm-user" class="stf-in fin" autocomplete="off" spellcheck="false"></label>
+          <label class="fld"><span class="cap">Пароль</span><input id="cm-pass" class="stf-in fin" type="password" autocomplete="new-password"></label>
+        </div>
+      </div>
+      <div data-for="findface" hidden>
+        <div class="fld2">
+          <label class="fld"><span class="cap">IP-адрес сервера FindFace</span><input id="cm-host-f" class="stf-in fin mono" autocomplete="off" placeholder="192.168.1.10" spellcheck="false"></label>
+          <label class="fld fld-port"><span class="cap">ID камеры на сервере</span><input id="cm-ffid" class="stf-in fin mono" type="number" min="0" step="1" inputmode="numeric"></label>
+        </div>
+        <div class="note"><i class="ti ti-info-circle"></i><span>Адрес вебхука для настройки в FindFace: <b class="mono" id="cm-hook"></b></span></div>
+      </div>
+      <label class="chk"><input type="checkbox" id="cm-enabled" checked><span>Включена</span></label>
+    </div>
+    <div class="form-err" id="cm-err" role="alert" hidden></div>
+    <div class="modal-f"><button type="button" class="abtn" id="cm-cancel">Отмена</button><button type="submit" class="primary" id="cm-save" disabled><i class="ti ti-check"></i>Сохранить</button></div>
+  </form>
 </div>
 <script src="/static/app.js"></script>
 </body>

@@ -12,10 +12,12 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import cameras, db, local
+from . import auth, cameras, db, local
 from .config import BASE_DIR
 from .db import DBUnavailable
-from .routers.api import router
+from .routers.admin import router as admin_router
+from .routers.api import public_router, router
+from .routers.auth import router as auth_router
 from .routers.watch import router as watch_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -34,9 +36,6 @@ def start_ingest(cams) -> subprocess.Popen | None:
     """Приём номеров с камер запускается вместе с приложением (отключить: INGEST_AUTOSTART=0)."""
     if os.environ.get("INGEST_AUTOSTART", "1") == "0":
         log.info("ingest: автозапуск отключён (INGEST_AUTOSTART=0)")
-        return None
-    if not any(c.enabled for c in cams):
-        log.warning("ingest: нет включённых камер — приём номеров не запущен")
         return None
     proc = subprocess.Popen([sys.executable, str(BASE_DIR / "ingest.py")], cwd=BASE_DIR)
     log.info("ingest: запущен вместе с приложением (pid %d)", proc.pid)
@@ -57,14 +56,15 @@ def stop_ingest(proc: subprocess.Popen | None) -> None:
 async def lifespan(app: FastAPI):
     cams = cameras.reload()  # CameraConfigError -> приложение не стартует, сообщение понятно
     if cams:
-        log.info("cameras: %d камер в %s: %s", len(cams), cameras.cameras_path(),
+        log.info("cameras: %d камер в БД приложения: %s", len(cams),
                  ", ".join(f"{c.id}{'' if c.enabled else ' (отключена)'}" for c in cams))
     else:
-        log.warning("cameras: камеры не настроены — создайте %s по образцу cameras.example.json "
-                    "(список камер в интерфейсе будет пуст)", cameras.cameras_path())
+        log.warning("cameras: камеры не настроены — добавьте их в админ-разделе (или положите cameras.json "
+                    "для первичного импорта)")
     scheduler = BackgroundScheduler()
     try:
         local.init()
+        auth.bootstrap_admin_from_env()
         if db.init_events_db():
             log.info("БД событий не найдена — создана пустая схема")
         run_cleanup()
@@ -84,6 +84,9 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Светофор", lifespan=lifespan)
+app.include_router(public_router)
+app.include_router(auth_router)
+app.include_router(admin_router)
 app.include_router(router)
 app.include_router(watch_router)
 

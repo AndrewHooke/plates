@@ -110,7 +110,7 @@ def ping() -> bool:
 
 
 def list_cameras(days: int) -> list[dict]:
-    """Только камеры из cameras.json; last_seen/events_count — из БД событий за `days`."""
+    """Только настроенные камеры; last_seen/events_count — из БД событий за `days`."""
     cams = cameras_cfg.configured()
     if not cams:
         return []
@@ -130,7 +130,7 @@ def list_cameras(days: int) -> list[dict]:
 
 
 def archived_cameras() -> list[dict]:
-    """Камеры, чьи события есть в БД, но которых нет в cameras.json (id = уникальное имя камеры)."""
+    """Камеры, чьи события есть в БД, но которых нет в настройке камер (id = уникальное имя камеры)."""
     s = get_settings()
     t, cam, tm = _ident(s.table), _ident(s.col_camera), _ident(s.col_time)
     rows = _run(f"SELECT {cam} AS id, MAX({tm}) AS last_seen, COUNT(*) AS cnt FROM {t} "

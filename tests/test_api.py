@@ -171,6 +171,7 @@ def test_missing_db_file_initialized_and_empty_system_works(tmp_path, monkeypatc
     path = tmp_path / "newdir" / "recognition.db"
     _empty_env(tmp_path, monkeypatch, f"sqlite:///{path}")
     with TestClient(app) as c:
+        c.post("/api/auth/setup", json={"username": "admin", "password": "secret1"})
         assert path.exists()  # пустая схема создана при старте
         assert c.get("/api/health").json() == {"ok": True, "db": True}
         assert [(x["id"], x["events_count"]) for x in c.get("/api/cameras").json()] == [("A", 0), ("B", 0)]
@@ -203,6 +204,7 @@ def test_unavailable_db_still_503(tmp_path, monkeypatch):
     bad.write_bytes(b"not a sqlite database" * 100)
     _empty_env(tmp_path, monkeypatch, f"sqlite:///{bad}")
     with TestClient(app) as c:
+        c.post("/api/auth/setup", json={"username": "admin", "password": "secret1"})
         assert c.get("/api/health").json() == {"ok": False, "db": False}
         assert c.get("/api/cameras").status_code == 503
         c.post("/api/session", json={"cameras_a": ["A"], "cameras_b": ["B"], "lookback_minutes": 5})
@@ -211,6 +213,7 @@ def test_unavailable_db_still_503(tmp_path, monkeypatch):
     # путь нельзя создать (родитель — обычный файл)
     _empty_env(tmp_path, monkeypatch, f"sqlite:///{bad}/sub/r.db")
     with TestClient(app) as c:
+        c.post("/api/auth/login", json={"username": "admin", "password": "secret1"})
         assert c.get("/api/health").json() == {"ok": False, "db": False}
         assert c.get("/api/cameras").status_code == 503
 

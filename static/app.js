@@ -49,7 +49,7 @@ const S = {
   events: new Map(), since: null, historyLoaded: false, loadingHistory: false, histOffset: 0, histMore: false,
   collapsed: {}, photoOpen: {}, busy: {}, flash: new Set(),
   blPhoto: {}, bl: [], excluded: [], blLoaded: false, blFlash: new Set(), filter: '',
-  banner: null,
+  banner: null, user: null,
 };
 let gen = 0;            // «поколение» сессии: отбрасываем устаревшие ответы
 let pollTimer = null, polling = false, bannerTimer = null;
@@ -58,7 +58,7 @@ let pollTimer = null, polling = false, bannerTimer = null;
 class ApiError extends Error {
   constructor(msg, o) { super(msg); this.status = (o && o.status) || 0; this.network = !!(o && o.network); }
 }
-async function api(method, path, body) {
+async function api(method, path, body, opts) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 15000);
   let res, txt = '';
@@ -77,6 +77,8 @@ async function api(method, path, body) {
   if (!res.ok) {
     let d = data && data.detail;
     if (Array.isArray(d)) d = d.map(x => x && x.msg ? x.msg : String(x)).join('; ');
+    if (res.status === 401 && !(opts && opts.noAuth)) onUnauthorized();
+    if (res.status === 403) d = 'Только для администратора';
     if (res.status === 503) d = 'База данных недоступна (503)' + (d ? ': ' + d : '');
     throw new ApiError(d || `Ошибка сервера (${res.status})`, { status: res.status });
   }
@@ -92,6 +94,7 @@ function renderErr() {
   if (keys.length) $('#errtext').textContent = errors[keys[0]].msg + (keys.length > 1 ? ` (и ещё ошибок: ${keys.length - 1})` : '');
 }
 function setErr(key, e, retry) {
+  if (e && e.status === 401) return;   // экран входа показывает onUnauthorized()
   errors[key] = { msg: e && e.message ? e.message : String(e), retry };
   renderErr();
   if (key === 'action') { const g = errors[key]; setTimeout(() => { if (errors.action === g) clrErr('action'); }, 15000); }
@@ -169,11 +172,15 @@ function camItem(id, kind) {
   }
   return head + `<button class="retbtn" data-act="ret" data-id="${esc(id)}" title="Вернуть в пул" aria-label="Убрать"><i class="ti ti-x"></i></button></div>`;
 }
+/* подсказка «камер нет»: админу — ссылка на страницу «Камеры», остальным — просьба */
+const noCamsHTML = () => isAdmin()
+  ? 'Добавьте камеры на странице «<button class="linkbtn" data-nav="cameras">Камеры</button>»'
+  : 'Попросите администратора добавить камеры';
 function renderCams() {
   const pool = roleIds('pool'), a = roleIds('A'), b = roleIds('B');
   let ph;
   if (!S.camsLoaded && !pool.length) ph = '<div class="col-empty pool">Загрузка камер…</div>';
-  else if (!pool.length) ph = `<div class="col-empty pool">${S.cameras.length || allCamIds().length ? 'Все камеры назначены' : 'Камеры не добавлены в cameras.json'}</div>`;
+  else if (!pool.length) ph = `<div class="col-empty pool">${S.cameras.length || allCamIds().length ? 'Все камеры назначены' : noCamsHTML()}</div>`;
   else ph = pool.map(id => camItem(id, 'pool')).join('');
   $('#cams-pool').innerHTML = ph;
   $('#cams-a').innerHTML = a.length ? a.map(id => camItem(id, 'role')).join('') : '<div class="col-empty">Нет камер</div>';
@@ -259,28 +266,34 @@ function renderChrome() {
   const m = S.view === 'monitor';
   $$('.nav-btn').forEach(b => {
     const k = b.dataset.nav;
-    b.classList.toggle('on', (k === 'setup' && S.view === 'setup') || (k === 'watch' && S.view === 'watch') || (k === 'monitor' && m));
+    b.classList.toggle('on', (k === 'monitor' && m) || (k !== 'monitor' && k === S.view));
   });
-  $('#view-title').textContent = S.view === 'watch' ? 'Списки камер' : S.view === 'setup' ? 'Конфигурация сессии' : (S.tab === 'b' ? 'Мониторинг · Камеры Б' : 'Мониторинг · Чёрный список');
+  $('#view-title').textContent = S.view === 'cameras' ? 'Камеры' : S.view === 'users' ? 'Пользователи' : S.view === 'watch' ? 'Списки камер' : S.view === 'setup' ? 'Конфигурация сессии' : (S.tab === 'b' ? 'Мониторинг · Камеры Б' : 'Мониторинг · Чёрный список');
   $('#v-setup').hidden = S.view !== 'setup';
   $('#v-monitor').hidden = !m;
   $('#v-watch').hidden = S.view !== 'watch';
+  $('#v-cameras').hidden = S.view !== 'cameras';
+  $('#v-users').hidden = S.view !== 'users';
   $$('.tab').forEach(t => t.classList.toggle('on', t.dataset.tab === S.tab));
   $('#nosession').hidden = on;
   $('#tab-b').hidden = !(on && S.tab === 'b');
   $('#tab-a').hidden = !(on && S.tab === 'a');
 }
+const isAdmin = () => !!S.user && S.user.role === 'admin';
 function go(view, tab) {
+  if ((view === 'cameras' || view === 'users') && !isAdmin()) return;
   if (tab) S.tab = tab;
   if (S.view !== view) { S.view = view; $('#main').scrollTop = 0; }
   renderChrome();
   if (view === 'setup' && !S.session) loadCameras(true);
   if (view === 'monitor' && S.session) { renderCamsB(); renderBlacklist(); }
   if (view === 'watch') watchOpen();
+  if (view === 'cameras') { renderAdminCams(); loadAdminCams(); }
+  if (view === 'users') { renderUsers(); loadUsers(); }
 }
 document.addEventListener('click', e => {
   const n = e.target.closest('[data-nav]');
-  if (n) { const k = n.dataset.nav; if (k === 'setup') go('setup'); else if (k === 'watch') go('watch'); else if (k === 'monitor') go('monitor'); return; }
+  if (n) { const k = n.dataset.nav; if (['setup', 'watch', 'monitor', 'cameras', 'users'].includes(k)) go(k); return; }
   const t = e.target.closest('.tab');
   if (t) go('monitor', t.dataset.tab);
 });
@@ -746,7 +759,7 @@ const wcamBtn = c => `<button class="wcam${W.sel === c.id ? ' on' : ''}" data-wc
   `<span class="ws">${c.id !== c.name ? esc(c.id) + ' · ' : ''}${c.events_count} ${plural(c.events_count, 'событие', 'события', 'событий')}</span></span>` +
   `<span class="badge">${c.list_count}</span></button>`;
 function renderWatchSide() {
-  setHTML($('#w-active'), W.active.length ? W.active.map(wcamBtn).join('') : '<div class="wempty">В cameras.json нет камер</div>');
+  setHTML($('#w-active'), W.active.length ? W.active.map(wcamBtn).join('') : `<div class="wempty">${noCamsHTML()}</div>`);
   setHTML($('#w-archived'), W.archived.map(wcamBtn).join(''));
   $('#w-arch-cap').hidden = !W.archived.length;
 }
@@ -757,7 +770,7 @@ function renderWatchBody() {
   if (!cam) {
     const none = !W.active.length && !W.archived.length;
     $('#w-empty-t').textContent = none ? 'Камер нет' : 'Выберите камеру';
-    $('#w-empty-s').textContent = none ? 'Добавьте камеры в cameras.json — они появятся здесь.' : 'Слева выберите камеру, чтобы задать её список номеров.';
+    $('#w-empty-s').innerHTML = none ? noCamsHTML() + ' — они появятся здесь.' : 'Слева выберите камеру, чтобы задать её список номеров.';
     return;
   }
   $('#w-cam-kind').textContent = W.archived.includes(cam) ? 'Архивная камера' : 'Камера';
@@ -827,6 +840,316 @@ $('#w-save').addEventListener('click', async () => {
   } catch (e) { setErr('action', e); }
 });
 
+/* ================= администрирование: камеры и пользователи ================= */
+const ROLE = { admin: 'Администратор', user: 'Пользователь' };
+const ADM = { cams: [], camsLoaded: false, delCam: null, busy: false, users: [], usersLoaded: false, delUser: null, pwUser: null, editing: null, modalType: null };
+const fmtDate = s => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(s || '')); return m ? `${m[3]}.${m[2]}.${m[1]}` : '—'; };
+function pageErr(sel, e) {
+  const el = $(sel);
+  if (!e) { el.hidden = true; el.textContent = ''; return; }
+  if (e.status === 401) return;
+  el.hidden = false; el.textContent = e.message || String(e);
+}
+
+/* ---- камеры ---- */
+async function loadAdminCams() {
+  try {
+    const l = await api('GET', '/api/admin/cameras');
+    clrErr('admcams');
+    ADM.cams = Array.isArray(l) ? l : []; ADM.camsLoaded = true;
+  } catch (e) { setErr('admcams', e, loadAdminCams); }
+  renderAdminCams();
+}
+function camSub(c) {
+  return c.type === 'findface'
+    ? `Сервер ${esc(c.host)} · камера №${esc(c.ff_camera_id)}`
+    : `${esc(c.host)}:${esc(c.port || 80)}${c.user ? ' · ' + esc(c.user) : ''}`;
+}
+function renderAdminCams() {
+  const box = $('#c-list');
+  if (!ADM.camsLoaded) { setHTML(box, '<div class="loading"><i class="ti ti-loader-2"></i>Загрузка…</div>'); return; }
+  if (!ADM.cams.length) { setHTML(box, '<div class="adm-empty">Камер пока нет. Нажмите «Добавить камеру».</div>'); return; }
+  setHTML(box, ADM.cams.map(c => {
+    const ff = c.type === 'findface', id = esc(c.id);
+    let h = `<div class="aitem"><div class="arow"><div><div class="a-name">${esc(c.name)}</div><div class="a-sub mono">${camSub(c)}</div></div>` +
+      `<span class="tbadge ${ff ? 'findface' : 'iflow'}">${ff ? 'FindFace Multi' : 'iFlow'}</span>` +
+      `<span class="stpill${c.enabled ? ' on' : ''}">${c.enabled ? 'Включена' : 'Выключена'}</span>` +
+      `<div class="a-acts"><button class="abtn" data-act="c-edit" data-id="${id}"><i class="ti ti-settings"></i>Изменить</button>` +
+      `<button class="delbtn" data-act="c-del" data-id="${id}"><i class="ti ti-trash"></i>Удалить</button></div></div>`;
+    if (ADM.delCam === c.id) {
+      h += `<div class="aconfirm"><span>Удалить камеру «${esc(c.name)}»? История событий останется, камера уйдёт в архивные.</span>` +
+        `<button class="delbtn" data-act="c-del-yes" data-id="${id}"${ADM.busy ? ' disabled' : ''}><i class="ti ti-trash"></i>Да, удалить</button>` +
+        '<button class="abtn" data-act="c-del-no">Отмена</button></div>';
+    }
+    return h + '</div>';
+  }).join(''));
+}
+async function camsChanged() {
+  await loadAdminCams();
+  loadCameras(true);   // обновить список для «Настройки» и «Списков камер»
+}
+$('#c-add').addEventListener('click', () => openCamModal(null));
+$('#c-list').addEventListener('click', async e => {
+  const b = e.target.closest('[data-act]'); if (!b) return;
+  const act = b.dataset.act, id = b.dataset.id;
+  pageErr('#c-err', null);
+  if (act === 'c-edit') openCamModal(ADM.cams.find(c => String(c.id) === id));
+  else if (act === 'c-del') { ADM.delCam = ADM.cams.find(c => String(c.id) === id).id; renderAdminCams(); }
+  else if (act === 'c-del-no') { ADM.delCam = null; renderAdminCams(); }
+  else if (act === 'c-del-yes' && !ADM.busy) {
+    ADM.busy = true; renderAdminCams();
+    try {
+      await api('DELETE', `/api/admin/cameras/${encodeURIComponent(id)}`);
+      ADM.delCam = null; ADM.busy = false;
+      await camsChanged();
+    } catch (er) { ADM.busy = false; pageErr('#c-err', er); renderAdminCams(); }
+  }
+});
+
+/* модальное окно камеры */
+const cm = {
+  modal: $('#cam-modal'), name: $('#cm-name'), hostI: $('#cm-host-i'), port: $('#cm-port'), user: $('#cm-user'), pass: $('#cm-pass'),
+  hostF: $('#cm-host-f'), ffid: $('#cm-ffid'), en: $('#cm-enabled'), err: $('#cm-err'), save: $('#cm-save'),
+};
+function cmSetType(t) {
+  ADM.modalType = t;
+  $$('#cm-type .seg-b').forEach(b => b.setAttribute('aria-checked', String(b.dataset.type === t)));
+  $('#cm-fields').hidden = !t;
+  $$('#cm-fields [data-for]').forEach(d => { d.hidden = d.dataset.for !== t; });
+  cm.save.disabled = !t;
+  $('#cm-hook').textContent = `http://<IP этого приложения>:${S.config.findface_webhook_port || 8189}`;
+}
+function openCamModal(c) {
+  ADM.editing = c ? c.id : null;
+  $('#cm-title').textContent = c ? 'Изменить камеру' : 'Добавить камеру';
+  const locked = !!c;
+  $$('#cm-type .seg-b').forEach(b => { b.disabled = locked; });
+  $('#cm-lock').hidden = !locked;
+  cm.name.value = c ? c.name || '' : '';
+  cm.hostI.value = c && c.type === 'iflow' ? c.host || '' : '';
+  cm.port.value = c && c.type === 'iflow' && c.port ? c.port : 80;
+  cm.user.value = c && c.type === 'iflow' ? c.user || '' : '';
+  cm.pass.value = '';
+  cm.pass.placeholder = c && c.has_password ? 'не менять' : '';
+  cm.hostF.value = c && c.type === 'findface' ? c.host || '' : '';
+  cm.ffid.value = c && c.type === 'findface' && c.ff_camera_id != null ? c.ff_camera_id : '';
+  cm.en.checked = c ? !!c.enabled : true;
+  cm.err.hidden = true;
+  cmSetType(c ? c.type : null);
+  cm.modal.hidden = false;
+  (c ? cm.name : $$('#cm-type .seg-b')[0]).focus();
+}
+function closeCamModal() { cm.modal.hidden = true; ADM.editing = null; cm.pass.value = ''; }
+$('#cm-type').addEventListener('click', e => {
+  const b = e.target.closest('.seg-b');
+  if (b && !b.disabled) { cmSetType(b.dataset.type); cm.err.hidden = true; }
+});
+$('#cm-close').addEventListener('click', closeCamModal);
+$('#cm-cancel').addEventListener('click', closeCamModal);
+cm.modal.addEventListener('mousedown', e => { if (e.target === cm.modal) closeCamModal(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !cm.modal.hidden) closeCamModal(); });
+function cmFail(msg) { cm.err.hidden = false; cm.err.textContent = msg; }
+$('#cam-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const t = ADM.modalType;
+  if (!t) { cmFail('Сначала выберите тип API'); return; }
+  const name = cm.name.value.trim();
+  if (!name) { cmFail('Укажите название камеры'); cm.name.focus(); return; }
+  const body = { name, type: t, enabled: cm.en.checked };
+  if (t === 'iflow') {
+    const host = cm.hostI.value.trim(), port = parseInt(cm.port.value, 10);
+    if (!host) { cmFail('Укажите IP-адрес камеры'); cm.hostI.focus(); return; }
+    if (!(port >= 1 && port <= 65535)) { cmFail('Порт должен быть числом от 1 до 65535'); cm.port.focus(); return; }
+    body.host = host; body.port = port; body.user = cm.user.value.trim();
+    if (cm.pass.value) body.password = cm.pass.value;   // пусто при редактировании = оставить прежний
+  } else {
+    const host = cm.hostF.value.trim(), ff = cm.ffid.value.trim();
+    if (!host) { cmFail('Укажите IP-адрес сервера FindFace'); cm.hostF.focus(); return; }
+    if (!/^\d+$/.test(ff)) { cmFail('ID камеры на сервере — целое число'); cm.ffid.focus(); return; }
+    body.host = host; body.ff_camera_id = parseInt(ff, 10);
+  }
+  cm.save.disabled = true; cm.err.hidden = true;
+  try {
+    if (ADM.editing != null) await api('PUT', `/api/admin/cameras/${encodeURIComponent(ADM.editing)}`, body);
+    else await api('POST', '/api/admin/cameras', body);
+    closeCamModal();
+    await camsChanged();
+  } catch (er) { if (er.status !== 401) cmFail(er.message); }
+  finally { cm.save.disabled = !ADM.modalType; }
+});
+
+/* ---- пользователи ---- */
+async function loadUsers() {
+  try {
+    const l = await api('GET', '/api/admin/users');
+    clrErr('admusers');
+    ADM.users = Array.isArray(l) ? l : []; ADM.usersLoaded = true;
+  } catch (e) { setErr('admusers', e, loadUsers); }
+  renderUsers();
+}
+function renderUsers() {
+  const box = $('#u-list');
+  if (!ADM.usersLoaded) { setHTML(box, '<div class="loading"><i class="ti ti-loader-2"></i>Загрузка…</div>'); return; }
+  if (!ADM.users.length) { setHTML(box, '<div class="adm-empty">Пользователей нет</div>'); return; }
+  setHTML(box, ADM.users.map(u => {
+    const me = !!S.user && String(u.id) === String(S.user.id), id = esc(u.id);
+    const role = me
+      ? `<span class="tbadge iflow">${ROLE[u.role] || esc(u.role)}</span>`
+      : `<select class="fin" data-act="u-role" data-id="${id}" aria-label="Роль">` +
+        Object.keys(ROLE).map(r => `<option value="${r}"${u.role === r ? ' selected' : ''}>${ROLE[r]}</option>`).join('') + '</select>';
+    let h = `<div class="aitem"><div class="arow u3"><div><div class="a-name">${esc(u.username)}${me ? '<span class="selfpill">это вы</span>' : ''}</div>` +
+      `<div class="a-sub">Создан ${fmtDate(u.created_at)}</div></div>${role}` +
+      `<div class="a-acts"><button class="abtn" data-act="u-pw" data-id="${id}"><i class="ti ti-settings"></i>Сбросить пароль</button>` +
+      (me ? '' : `<button class="delbtn" data-act="u-del" data-id="${id}"><i class="ti ti-trash"></i>Удалить</button>`) + '</div></div>';
+    if (ADM.pwUser === String(u.id)) {
+      h += `<div class="apanel"><input type="password" class="fin" id="u-pw-in" placeholder="Новый пароль" autocomplete="new-password" aria-label="Новый пароль">` +
+        `<button class="primary sm" data-act="u-pw-ok" data-id="${id}"${ADM.busy ? ' disabled' : ''}><i class="ti ti-check"></i>Сохранить</button>` +
+        '<button class="abtn" data-act="u-pw-no">Отмена</button></div>';
+    }
+    if (ADM.delUser === String(u.id) && !me) {
+      h += `<div class="aconfirm"><span>Удалить пользователя «${esc(u.username)}»? Он потеряет доступ к приложению.</span>` +
+        `<button class="delbtn" data-act="u-del-yes" data-id="${id}"${ADM.busy ? ' disabled' : ''}><i class="ti ti-trash"></i>Да, удалить</button>` +
+        '<button class="abtn" data-act="u-del-no">Отмена</button></div>';
+    }
+    return h + '</div>';
+  }).join(''));
+  const inp = $('#u-pw-in'); if (inp && !inp._f) { inp._f = 1; inp.focus(); }
+}
+async function userCall(method, id, body) {
+  ADM.busy = true; pageErr('#u-err', null);
+  try {
+    await api(method, `/api/admin/users/${encodeURIComponent(id)}`, body);
+    ADM.pwUser = null; ADM.delUser = null;
+  } catch (er) { pageErr('#u-err', er); }
+  ADM.busy = false;
+  await loadUsers();
+}
+$('#u-list').addEventListener('click', e => {
+  const b = e.target.closest('[data-act]'); if (!b || b.tagName === 'SELECT') return;
+  const act = b.dataset.act, id = b.dataset.id;
+  pageErr('#u-err', null);
+  if (act === 'u-pw') { ADM.pwUser = ADM.pwUser === id ? null : id; ADM.delUser = null; renderUsers(); }
+  else if (act === 'u-pw-no') { ADM.pwUser = null; renderUsers(); }
+  else if (act === 'u-pw-ok') {
+    const v = $('#u-pw-in').value;
+    if (!v) { pageErr('#u-err', new Error('Введите новый пароль')); return; }
+    userCall('PUT', id, { password: v });
+  }
+  else if (act === 'u-del') { ADM.delUser = ADM.delUser === id ? null : id; ADM.pwUser = null; renderUsers(); }
+  else if (act === 'u-del-no') { ADM.delUser = null; renderUsers(); }
+  else if (act === 'u-del-yes') userCall('DELETE', id);
+});
+$('#u-list').addEventListener('change', e => {
+  const s = e.target.closest('select[data-act="u-role"]'); if (!s) return;
+  const id = s.dataset.id;
+  userCall('PUT', id, { role: s.value });
+});
+$('#u-list').addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.target.id === 'u-pw-in') { const ok = $('[data-act="u-pw-ok"]', $('#u-list')); if (ok) ok.click(); }
+  else if (e.key === 'Escape' && e.target.id === 'u-pw-in') { ADM.pwUser = null; renderUsers(); }
+});
+$('#u-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  const username = $('#u-name').value.trim(), password = $('#u-pass').value, role = $('#u-role').value;
+  if (!username || !password) { pageErr('#u-add-err', new Error('Укажите логин и пароль')); return; }
+  const btn = $('#u-add'); btn.disabled = true; pageErr('#u-add-err', null);
+  try {
+    await api('POST', '/api/admin/users', { username, password, role });
+    $('#u-name').value = ''; $('#u-pass').value = ''; $('#u-role').value = 'user';
+    await loadUsers();
+  } catch (er) { pageErr('#u-add-err', er); }
+  finally { btn.disabled = false; }
+});
+
+/* ================= вход / выход ================= */
+const au = { box: $('#auth'), form: $('#auth-form'), fail: $('#auth-fail'), user: $('#auth-user'), pass: $('#auth-pass'), pass2: $('#auth-pass2'), err: $('#auth-err'), go: $('#auth-go') };
+let authMode = 'login', authBusy = false;
+function showAuth(mode, msg) {
+  authMode = mode;
+  $('#app').hidden = true;
+  au.box.hidden = false;
+  closeCamModal();
+  const isErr = mode === 'error';
+  au.form.hidden = isErr; au.fail.hidden = !isErr;
+  if (isErr) { $('#auth-fail-msg').textContent = msg || 'Нет соединения с сервером'; return; }
+  const setup = mode === 'setup';
+  $('#auth-title').textContent = setup ? 'Первый запуск' : 'Вход';
+  const sub = $('#auth-sub'); sub.hidden = !setup; sub.textContent = 'Первый запуск: создайте администратора';
+  $('#auth-pass2-wrap').hidden = !setup;
+  au.pass.autocomplete = setup ? 'new-password' : 'current-password';
+  au.go.textContent = setup ? 'Создать администратора' : 'Войти';
+  au.pass.value = ''; au.pass2.value = '';
+  au.err.hidden = !msg; au.err.textContent = msg || '';
+  au.user.focus();
+}
+/* 401 в любом запросе: остановить опрос, сбросить состояние, показать вход */
+function onUnauthorized() {
+  if (!au.box.hidden) return;
+  S.user = null;
+  resetApp();
+  showAuth('login');
+}
+function resetApp() {
+  stopMonitor();
+  clearInterval(W.timer);
+  S.session = null; S.cameras = []; S.camsLoaded = false; S.roles = {}; S.view = 'setup'; S.tab = 'b';
+  Object.assign(W, { active: [], archived: [], sel: null, items: [], more: false, loading: false });
+  Object.assign(ADM, { cams: [], camsLoaded: false, delCam: null, busy: false, users: [], usersLoaded: false, delUser: null, pwUser: null });
+  Object.keys(errors).forEach(k => delete errors[k]); renderErr();
+  renderChrome(); renderCams(); renderAdminCams(); renderUsers(); renderWatchSide(); renderWatchBody();
+}
+function applyUser() {
+  const u = S.user;
+  $$('.admin-only').forEach(b => { b.hidden = !isAdmin(); });
+  $('#user-box').hidden = !u; $('#logout-btn').hidden = !u;
+  if (!u) return;
+  $('#user-name').textContent = u.username;
+  $('#user-role').textContent = ROLE[u.role] || u.role;
+  $('#user-ava').textContent = String(u.username || '?').charAt(0);
+  $('#user-box').title = `${u.username} · ${ROLE[u.role] || u.role}`;
+}
+function enterApp(user) {
+  S.user = user;
+  au.box.hidden = true;
+  $('#app').hidden = false;
+  applyUser();
+  S.view = 'setup';
+  renderChrome();
+  boot();
+}
+async function checkAuth() {
+  au.box.hidden = true; $('#app').hidden = true;
+  try {
+    const st = await api('GET', '/api/auth/state', undefined, { noAuth: true });
+    if (st && st.user) enterApp(st.user);
+    else showAuth(st && st.setup_required ? 'setup' : 'login');
+  } catch (e) { showAuth('error', e.message); }
+}
+$('#auth-retry').addEventListener('click', checkAuth);
+au.form.addEventListener('submit', async e => {
+  e.preventDefault();
+  if (authBusy) return;
+  const username = au.user.value.trim(), password = au.pass.value, setup = authMode === 'setup';
+  const fail = m => { au.err.hidden = false; au.err.textContent = m; };
+  if (!username || !password) { fail('Введите логин и пароль'); return; }
+  if (setup && password !== au.pass2.value) { fail('Пароли не совпадают'); au.pass2.focus(); return; }
+  authBusy = true; au.go.disabled = true; au.err.hidden = true;
+  try {
+    await api('POST', setup ? '/api/auth/setup' : '/api/auth/login', { username, password }, { noAuth: true });
+    const st = await api('GET', '/api/auth/state', undefined, { noAuth: true });
+    if (!st || !st.user) throw new Error('Не удалось войти');
+    au.pass.value = ''; au.pass2.value = '';
+    enterApp(st.user);
+  } catch (er) { fail(er.message); au.pass.focus(); }
+  finally { authBusy = false; au.go.disabled = false; }
+});
+$('#logout-btn').addEventListener('click', async () => {
+  try { await api('POST', '/api/auth/logout', undefined, { noAuth: true }); } catch (e) { /* всё равно выходим локально */ }
+  S.user = null;
+  resetApp();
+  showAuth('login');
+});
+
 /* ================= запуск ================= */
 async function boot() {
   const [cfg, cams, cur] = await Promise.allSettled([
@@ -864,7 +1187,7 @@ function init() {
   buildChips();
   slider.value = String(S.rangeP);
   renderRange(); renderCams(); renderChrome(); renderBlacklist();
-  boot();
+  checkAuth();   // приложение скрыто, пока не известно состояние входа
 }
 init();
 

@@ -4,22 +4,22 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from .. import cameras as cameras_cfg
-from .. import db, local
+from .. import auth, db, local
 from ..config import EXPIRY_DAYS
 from ..plates import normalize_plate
 from ..service import photo_url
 
-router = APIRouter(prefix="/api/watch")
+router = APIRouter(prefix="/api/watch", dependencies=[Depends(auth.require_user)])
 
 MAX_PLATES = 5000
 
 
 def _known(camera_id: str) -> dict:
-    """Камера активная (есть в cameras.json) или архивная (события есть в БД)."""
+    """Камера активная (есть в настройке камер) или архивная (события есть в БД)."""
     for c in cameras_cfg.configured():
         if c.id == camera_id:
             return {**c.public(), "archived": False}

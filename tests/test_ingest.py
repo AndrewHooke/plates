@@ -6,7 +6,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import ingest  # noqa: E402
-from app.cameras import Camera  # noqa: E402
+from app.cameras import Camera, CameraConfigError  # noqa: E402
 
 
 def test_normalize():
@@ -104,8 +104,32 @@ class FakeProc:
         pass
 
 
+def _cam(i, **kw):
+    return Camera(id=i, name=i, host=kw.pop("host", "h" + i), **kw)
+
+
+class _Stop:
+    def __init__(self, n):
+        self.n, self.k = n, 0
+
+    def is_set(self):
+        return self.k > self.n
+
+
+def _run(get_cams, steps, spawn, on_step=None):
+    stop = _Stop(steps)
+
+    def sleep(_):
+        stop.k += 1
+        if on_step:
+            on_step(stop.k)
+
+    ingest.supervise(get_cams, restart_delay=0, spawn=spawn, sleep=sleep, stop=stop,
+                     reconcile_interval=0, webhook=False)
+
+
 def test_supervise_restarts_and_stops(capsys):
-    cams = [Camera(id="C1", name="C1", host="h1", password="topsecret"), Camera(id="C2", name="C2", host="h2")]
+    cams = [_cam("C1", password="topsecret"), _cam("C2")]
     spawned = []
 
     def spawn(cam):
@@ -113,32 +137,63 @@ def test_supervise_restarts_and_stops(capsys):
         spawned.append((cam.id, p))
         return p
 
-    class Stop:
-        n = 0
-
-        def is_set(self):
-            return self.n > 3
-
-    stop = Stop()
-
-    def sleep(_):
-        stop.n += 1
-
-    ingest.supervise(cams, restart_delay=0, spawn=spawn, sleep=sleep, stop=stop)
+    _run(lambda: cams, 3, spawn)
     ids = [i for i, _ in spawned]
     assert ids.count("C1") == 2 and ids.count("C2") == 1  # C1 перезапущен
     assert all(p.terminated or p.code is not None for _, p in spawned)
     assert "topsecret" not in capsys.readouterr().out
 
 
-def test_main_errors(tmp_path, monkeypatch):
-    f = tmp_path / "c.json"
-    monkeypatch.setenv("CAMERAS_FILE", str(f))
-    with pytest.raises(SystemExit, match="нет камер"):  # файла нет
-        ingest.main([])
-    f.write_text('{"cameras":[{"id":"A","host":"h"}]}')
+def test_supervise_reconciles_camera_changes():
+    state = {"cams": [_cam("C1"), _cam("C2")]}
+    spawned = []
+
+    def spawn(cam):
+        p = FakeProc()
+        spawned.append((cam, p))
+        return p
+
+    def on_step(k):
+        if k == 1:  # C1 изменён, C2 выключен, добавлена C3 и камера findface (не для ingest)
+            state["cams"] = [_cam("C1", password="new"), _cam("C2", enabled=False), _cam("C3"),
+                             _cam("F1", type="findface", ff_camera_id=1)]
+
+    _run(lambda: state["cams"], 3, spawn, on_step)
+    ids = [c.id for c, _ in spawned]
+    assert ids.count("C1") == 2 and ids.count("C2") == 1 and ids.count("C3") == 1 and "F1" not in ids
+    by = {}
+    for c, p in spawned:
+        by.setdefault(c.id, []).append(p)
+    assert by["C1"][0].terminated and by["C2"][0].terminated  # старые остановлены
+
+
+def test_supervise_survives_no_cameras_and_config_errors():
+    calls = []
+
+    def get():
+        calls.append(1)
+        if len(calls) > 1:
+            raise CameraConfigError("битый конфиг")
+        return []
+
+    _run(get, 3, lambda c: pytest.fail("spawn не ожидается"))
+    assert len(calls) >= 2
+
+
+def test_main_errors(monkeypatch):
+    monkeypatch.setattr(ingest, "load_cameras", lambda: [_cam("A"), _cam("F", type="findface", ff_camera_id=1)])
     with pytest.raises(SystemExit, match="не найдена"):
         ingest.main(["--camera", "ZZ"])
-    f.write_text('{"cameras":[{"id":"A"}]}')
+    with pytest.raises(SystemExit, match="не найдена"):  # findface-камеру дочерний процесс не слушает
+        ingest.main(["--camera", "F"])
+
+    def bad():
+        raise CameraConfigError("x")
+
+    monkeypatch.setattr(ingest, "load_cameras", bad)
     with pytest.raises(SystemExit, match="ошибка конфигурации"):
-        ingest.main([])
+        ingest.main(["--camera", "A"])
+    called = []
+    monkeypatch.setattr(ingest, "supervise", lambda *a, **k: called.append(1))
+    ingest.main([])  # без камер супервизор не падает
+    assert called

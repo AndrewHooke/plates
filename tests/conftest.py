@@ -54,9 +54,37 @@ def rec(tmp_path, monkeypatch):
     return Rec(tmp_path / "rec.db")
 
 
+ADMIN = {"username": "admin", "password": "secret1"}
+
+
+def new_app():
+    from app import auth
+    auth.reset_limiter()
+    return __import__("app.main", fromlist=["app"]).app
+
+
 @pytest.fixture
-def client(rec):
-    with TestClient(__import__("app.main", fromlist=["app"]).app) as c:
+def anon_client(rec):
+    """Клиент без входа (setup не пройден — пользователей ещё нет)."""
+    with TestClient(new_app()) as c:
+        yield c
+
+
+@pytest.fixture
+def client(anon_client):
+    """Администратор admin/secret1: setup пройден, cookie сессии стоит."""
+    r = anon_client.post("/api/auth/setup", json=ADMIN)
+    assert r.status_code == 200
+    return anon_client
+
+
+@pytest.fixture
+def user_client(client):
+    """Простой пользователь (создан админом) в отдельном клиенте; admin-клиент — `client`."""
+    r = client.post("/api/admin/users", json={"username": "ivan", "password": "ivan-pass", "role": "user"})
+    assert r.status_code == 200
+    with TestClient(client.app) as c:
+        assert c.post("/api/auth/login", json={"username": "ivan", "password": "ivan-pass"}).status_code == 200
         yield c
 
 

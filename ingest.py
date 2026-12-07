@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Ingest: камеры (ISAPI alertStream) -> БД распознавания (SQLite).
 
-Камеры берутся из cameras.json (путь — env CAMERAS_FILE, образец — cameras.example.json).
+Камеры берутся из списка камер приложения (load_cameras), список перечитывается без перезапуска.
+Приём вебхуков FindFace Multi (app/findface.py) поднимается в супервизоре (порт env FINDFACE_WEBHOOK_PORT, 8189).
 
-    python ingest.py                    # супервизор: по дочернему процессу на каждую enabled-камеру
+    python ingest.py                    # супервизор: по дочернему процессу на каждую включённую камеру iflow + вебхук FindFace
     python ingest.py --camera CAM-103   # одна камера из cameras.json (так запускается каждый дочерний процесс)
 
 Падение дочернего процесса -> перезапуск через RESTART_DELAY секунд. Ctrl+C / SIGTERM завершают всех.
@@ -160,43 +161,82 @@ def run_camera(cam: Camera):
 
 
 # ---------------------------------------------------------------- супервизор
-def supervise(cams, restart_delay=RESTART_DELAY, spawn=None, sleep=time.sleep, stop=None):
-    """Запускает по процессу на камеру, перезапускает упавшие, по сигналу завершает все.
-    `spawn(cam)` -> Popen-подобный объект (poll/terminate/wait/kill); `stop` — threading.Event-подобный."""
+RECONCILE_INTERVAL = 3  # период сверки с актуальным списком камер, с
+
+
+def _fingerprint(c) -> tuple:
+    """Изменение любого из этих полей = перезапуск дочернего процесса."""
+    return (c.id, c.host, c.port, c.user, c.password)
+
+
+def _desired(cams) -> dict:
+    return {c.id: c for c in cams if c.enabled and getattr(c, "type", "iflow") == "iflow"}
+
+
+def supervise(get_cams=None, restart_delay=RESTART_DELAY, spawn=None, sleep=time.sleep, stop=None,
+              reconcile_interval=RECONCILE_INTERVAL, webhook=None):
+    """Держит по процессу на каждую включённую камеру iflow, сверяясь со списком раз в reconcile_interval:
+    новые — запуск, исчезнувшие/выключенные/изменённые — остановка (изменённые запускаются заново),
+    упавшие — перезапуск через restart_delay. Камер нет — просто ждёт (нужен вебхуку FindFace и будущим камерам).
+    `get_cams()` -> список Camera (по умолчанию load_cameras); `spawn(cam)` -> Popen-подобный объект;
+    `stop` — threading.Event-подобный; `webhook`: None — запустить сервер FindFace, False — не запускать."""
+    get_cams = get_cams or load_cameras
     spawn = spawn or _spawn_child
     stopping = stop or _StopFlag()
     if stop is None:
         for sig in (signal.SIGINT, signal.SIGTERM):
             signal.signal(sig, lambda *_: stopping.set())
-    procs, restart_at = {}, {}
-    for c in cams:
-        procs[c.id] = spawn(c)
-        print(f"ingest: запущена камера {c.id} ({c.address})", flush=True)
-    try:
-        while not stopping.is_set():
-            now = time.monotonic()
-            for c in cams:
-                p = procs.get(c.id)
-                if p is not None and p.poll() is not None:
-                    print(f"ingest: камера {c.id} завершилась (код {p.poll()}), перезапуск через {restart_delay} с",
-                          flush=True)
-                    procs[c.id], restart_at[c.id] = None, now + restart_delay
-                if procs.get(c.id) is None and now >= restart_at.get(c.id, 0):
-                    procs[c.id] = spawn(c)
-                    print(f"ingest: камера {c.id} перезапущена", flush=True)
-            sleep(0.5)
-    finally:
-        print("ingest: остановка...", flush=True)
-        live = [p for p in procs.values() if p is not None]
-        for p in live:
-            if p.poll() is None:
-                p.terminate()
-        for p in live:
+    srv = None
+    if webhook is None:
+        from app import findface
+        srv = findface.start_webhook()
+    procs, prints, restart_at, want = {}, {}, {}, {}
+    next_reco = 0.0
+
+    def terminate(cid):
+        p = procs.pop(cid, None)
+        prints.pop(cid, None)
+        restart_at.pop(cid, None)
+        if p is not None and p.poll() is None:
+            p.terminate()
             try:
                 p.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 p.kill()
                 p.wait()
+
+    try:
+        while not stopping.is_set():
+            now = time.monotonic()
+            if now >= next_reco:
+                next_reco = now + reconcile_interval
+                try:
+                    want = _desired(get_cams())
+                except Exception as e:  # noqa: BLE001 — битый конфиг: работаем со старым списком
+                    print(f"ingest: не удалось прочитать список камер: {e!r}", flush=True)
+                for cid in list(procs):
+                    if cid not in want or prints[cid] != _fingerprint(want[cid]):
+                        print(f"ingest: камера {cid} удалена/выключена/изменена — остановка", flush=True)
+                        terminate(cid)
+            for cid, c in want.items():
+                p = procs.get(cid, False)
+                if p is not False and p is not None and p.poll() is not None:
+                    print(f"ingest: камера {cid} завершилась (код {p.poll()}), перезапуск через {restart_delay} с",
+                          flush=True)
+                    procs[cid], restart_at[cid] = None, now + restart_delay
+                    p = None
+                if (p is False or p is None) and now >= restart_at.get(cid, 0):
+                    procs[cid], prints[cid] = spawn(c), _fingerprint(c)
+                    print(f"ingest: {'перезапущена' if p is None else 'запущена'} камера {cid} ({c.address})",
+                          flush=True)
+            sleep(0.5)
+    finally:
+        print("ingest: остановка...", flush=True)
+        if srv is not None:
+            from app import findface
+            findface.stop_webhook(srv)
+        for cid in list(procs):
+            terminate(cid)
 
 
 class _StopFlag:
@@ -217,22 +257,18 @@ def _spawn_child(cam: Camera):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--camera", metavar="ID", help="слушать только одну камеру из cameras.json")
+    ap.add_argument("--camera", metavar="ID", help="слушать только одну камеру iflow (из списка камер приложения)")
     a = ap.parse_args(argv)
-    try:
-        cams = load_cameras()
-    except CameraConfigError as e:
-        raise SystemExit(f"ingest: ошибка конфигурации камер: {e}")
     if a.camera:
-        cam = next((c for c in cams if c.id == a.camera), None)
+        try:
+            cams = load_cameras()
+        except CameraConfigError as e:
+            raise SystemExit(f"ingest: ошибка конфигурации камер: {e}")
+        cam = next((c for c in cams if c.id == a.camera and getattr(c, "type", "iflow") == "iflow"), None)
         if cam is None:
-            raise SystemExit(f"ingest: камера «{a.camera}» не найдена в cameras.json")
+            raise SystemExit(f"ingest: камера iflow «{a.camera}» не найдена в списке камер")
         return run_camera(cam)
-    active = [c for c in cams if c.enabled]
-    if not active:
-        raise SystemExit("ingest: нет камер для запуска — добавьте включённые камеры в cameras.json "
-                         "(образец: cameras.example.json)")
-    supervise(active)
+    supervise()
 
 
 if __name__ == "__main__":

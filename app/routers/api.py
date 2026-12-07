@@ -1,20 +1,22 @@
 """Все эндпоинты /api по контракту docs/CONTRACT.md."""
 from __future__ import annotations
 
+import os
 from datetime import datetime, timedelta
 from typing import Optional
 
-from fastapi import APIRouter, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import RedirectResponse, Response
 from pydantic import BaseModel, Field, field_validator
 
 from .. import cameras as cameras_cfg
-from .. import db, local, photos, service
+from .. import auth, db, local, photos, service
 from ..config import (EXPIRY_DAYS, 
                       MAX_LOOKBACK_MINUTES, get_settings)
 from ..plates import check_plate, normalize_plate
 
-router = APIRouter(prefix="/api")
+router = APIRouter(prefix="/api", dependencies=[Depends(auth.require_user)])
+public_router = APIRouter(prefix="/api")  # без входа: /api/health
 
 
 # ---------- служебное ----------
@@ -24,10 +26,11 @@ def config():
     return {"poll_interval_seconds": s.poll_interval_seconds, "max_lookback_minutes": MAX_LOOKBACK_MINUTES,
             "fuzzy_threshold": s.fuzzy_threshold, "history_limit": s.history_limit,
             "expiry_days": EXPIRY_DAYS,
-            "cameras_configured": len(cameras_cfg.configured())}
+            "cameras_configured": len(cameras_cfg.configured()),
+            "findface_webhook_port": int(os.environ.get("FINDFACE_WEBHOOK_PORT") or 8189)}
 
 
-@router.get("/health")
+@public_router.get("/health")
 def health():
     try:
         db.ping()
@@ -62,7 +65,7 @@ def create_session(body: SessionIn):
     known = set(cameras_cfg.configured_ids())
     unknown = [c for c in body.cameras_a + body.cameras_b if c not in known]
     if unknown:
-        raise HTTPException(422, "Неизвестные камеры (нет в cameras.json): " + ", ".join(unknown))
+        raise HTTPException(422, "Неизвестные камеры (нет в настройке камер): " + ", ".join(unknown))
     sid = local.create_session(body.cameras_a, body.cameras_b, body.lookback_minutes)
     return {"session_id": sid, "status": "active"}
 

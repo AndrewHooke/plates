@@ -1,19 +1,24 @@
-"""Конфигурация камер: файл cameras.json (путь — env CAMERAS_FILE).
+"""Конфигурация камер: хранится в таблице cameras локальной БД приложения (app.local).
 
-Формат: {"cameras":[{"id":"CAM-103","name":"Зона АЧС-1","host":"192.168.1.3","port":80,
-                     "user":"admin","password":"...","enabled":true}, ...]}
-Обязательны id и host; port (по умолчанию 80) и enabled (по умолчанию true) опциональны.
-Модуль не зависит от остального приложения — его использует и бэкенд, и ingest.py.
+cameras.json (путь — env CAMERAS_FILE) — только источник разового первичного импорта: пока в meta
+нет флага 'cameras_seeded', файл (если он есть) переносится в таблицу, затем флаг выставляется.
+Формат файла: {"cameras":[{"id":"CAM-103","name":"Зона АЧС-1","type":"iflow","host":"192.168.1.3",
+  "port":80,"user":"admin","password":"...","enabled":true}, ...]}; для type=findface вместо порта/пароля
+нужен ff_camera_id (id камеры на сервере FindFace Multi, host — адрес сервера).
+Обязательны id и host; type (по умолчанию iflow), port (80) и enabled (true) опциональны.
+Модуль не импортирует fastapi — его использует и бэкенд, и ingest.py (отдельный процесс).
 """
 from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_FILE = "cameras.json"
+CAMERA_TYPES = ("iflow", "findface")
+SEEDED_KEY = "cameras_seeded"
 
 
 class CameraConfigError(Exception):
@@ -25,10 +30,12 @@ class Camera:
     id: str
     name: str
     host: str
+    type: str = "iflow"  # 'iflow' | 'findface'
     port: int = 80
     user: str = "admin"
     password: str = ""
     enabled: bool = True
+    ff_camera_id: int | None = None
 
     @property
     def address(self) -> str:
@@ -36,7 +43,7 @@ class Camera:
         return self.host if self.port == 80 else f"{self.host}:{self.port}"
 
     def public(self) -> dict:
-        return {"id": self.id, "name": self.name, "host": self.host}
+        return {"id": self.id, "name": self.name, "host": self.host, "type": self.type}
 
 
 def cameras_path() -> Path:
@@ -70,6 +77,14 @@ def parse_cameras(data, source: str = "cameras.json") -> list[Camera]:
             raise CameraConfigError(f"{source}: повторяющийся id «{cid}» — идентификаторы должны быть уникальны")
         seen.add(cid)
         host = _str(item, "host", where, required=True)
+        ctype = item.get("type") or "iflow"
+        if ctype not in CAMERA_TYPES:
+            raise CameraConfigError(f"{where}: type должен быть «iflow» или «findface»")
+        ff = item.get("ff_camera_id")
+        if ctype == "findface" and (isinstance(ff, bool) or not isinstance(ff, int) or ff <= 0):
+            raise CameraConfigError(f"{where}: для findface нужен ff_camera_id — целое число больше 0")
+        if ctype == "iflow":
+            ff = None
         port = item.get("port", 80)
         if port is None:
             port = 80
@@ -78,19 +93,20 @@ def parse_cameras(data, source: str = "cameras.json") -> list[Camera]:
         enabled = item.get("enabled", True)
         if not isinstance(enabled, bool):
             raise CameraConfigError(f"{where}: enabled должен быть true или false")
-        out.append(Camera(id=cid, name=_str(item, "name", where, default=cid) or cid, host=host, port=port,
+        out.append(Camera(id=cid, name=_str(item, "name", where, default=cid) or cid, host=host, type=ctype,
+                          ff_camera_id=ff, port=port,
                           user=_str(item, "user", where, default="admin") or "admin",
                           password=_str(item, "password", where), enabled=enabled))
     return out
 
 
-def load_cameras(path: Path | str | None = None) -> list[Camera]:
-    """Читает и проверяет файл камер. Нет файла / пустой файл -> [] (не ошибка)."""
-    p = Path(path) if path else cameras_path()
+def read_cameras_file(path: Path | str) -> list[Camera] | None:
+    """Читает и проверяет файл камер. Нет файла -> None; пустой файл -> []."""
+    p = Path(path)
     try:
         text = p.read_text(encoding="utf-8")
     except FileNotFoundError:
-        return []
+        return None
     except OSError as e:
         raise CameraConfigError(f"{p}: не удалось прочитать файл камер ({e.__class__.__name__})") from e
     if not text.strip():
@@ -102,7 +118,28 @@ def load_cameras(path: Path | str | None = None) -> list[Camera]:
     return parse_cameras(data, str(p))
 
 
-# ---- кэш для бэкенда: читается один раз при старте (reload) ----
+def seed_from_file() -> None:
+    """Разовый импорт cameras.json в таблицу (если флаг не стоит и файл есть)."""
+    from . import local  # локально: local тянет config, а тот — .env
+    if local.meta_get(SEEDED_KEY):
+        return
+    cams = read_cameras_file(cameras_path())
+    if cams is None:
+        return  # файла нет — флаг не ставим: файл может появиться позже
+    local.cameras_seed([asdict(c) for c in cams])
+
+
+def load_cameras(path: Path | str | None = None) -> list[Camera]:
+    """С путём — разбор файла (нет файла / пустой -> []). Без пути — камеры из БД приложения
+    (с разовым сидированием из cameras.json)."""
+    if path:
+        return read_cameras_file(path) or []
+    from . import local
+    seed_from_file()
+    return [Camera(**d) for d in local.cameras_list()]
+
+
+# ---- кэш приложения: читается при старте и после каждой мутации (reload) ----
 _configured: list[Camera] | None = None
 
 
