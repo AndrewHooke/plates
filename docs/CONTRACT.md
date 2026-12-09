@@ -48,7 +48,7 @@ journal(id INTEGER PK, source_event_id UNIQUE NULL, plate, camera_id, event_time
 
 ## Константы / env
 MAX_LOOKBACK_MINUTES=28800 (20 дней, жёсткая константа), FUZZY_THRESHOLD=0.80, HISTORY_LIMIT=1000, POLL_INTERVAL_SECONDS=7 (5..10).
-SMTP: SMTP_HOST (пусто — рассылка выключена), SMTP_PORT=25, SMTP_SECURITY (starttls|ssl|none; пусто — 465→ssl, 587→starttls, иначе none), SMTP_USER/SMTP_PASSWORD, SMTP_FROM (по умолчанию SMTP_USER или svetofor@localhost), SMTP_TIMEOUT=15.
+SMTP: SMTP_HOST (пусто — рассылка выключена), SMTP_PORT=25, SMTP_SECURITY (starttls|ssl|none; пусто — 465→ssl, 587→starttls, иначе none), SMTP_USER/SMTP_PASSWORD, SMTP_FROM (по умолчанию SMTP_USER или svetofor@localhost), SMTP_TIMEOUT=15, SMTP_INSECURE (1 — не проверять сертификат TLS). Если SMTP_SECURITY не задан и сервер объявляет STARTTLS, вход повторяется уже по TLS.
 Уведомления: NOTIFY_POLL_SECONDS=10, NOTIFY_MAX_PER_MINUTE=20, NOTIFY_CATCHUP_MINUTES=15 (события старше — не рассылаются).
 Нормализация ГРЗ: strip, upper, убрать пробелы и '-', кириллические двойники (АВЕКМНОРСТУХ) → латиница (камера отдаёт номера латиницей). Применять и к данным из БД, и к вводу.
 Грязный номер: len<8 или '_' / '?' в номере или confidence<0.75 (confidence в 0..1; если >1 делим на 100).

@@ -15,6 +15,7 @@ import os
 import queue
 import re
 import smtplib
+import ssl
 import threading
 import time
 from datetime import datetime, timedelta
@@ -59,7 +60,8 @@ def smtp_settings() -> dict | None:
     except ValueError:
         port = 25
     security = _env("SMTP_SECURITY").lower()
-    if security not in ("starttls", "ssl", "none"):
+    explicit = security in ("starttls", "ssl", "none")
+    if not explicit:  # не задано — подбираем по порту (465 → ssl, 587 → starttls, иначе без шифрования)
         security = "ssl" if port == 465 else "starttls" if port == 587 else "none"
     user = _env("SMTP_USER")
     return {
@@ -70,6 +72,8 @@ def smtp_settings() -> dict | None:
         "password": os.environ.get("SMTP_PASSWORD") or "",
         "sender": _env("SMTP_FROM") or user or "svetofor@localhost",
         "timeout": float(_env_int("SMTP_TIMEOUT", 15)),
+        "insecure": _env("SMTP_INSECURE").lower() in ("1", "true", "yes", "on"),
+        "explicit_security": explicit,
     }
 
 
@@ -125,6 +129,83 @@ def build_message(to: str, subject: str, text: str, html: str | None = None,
     return msg
 
 
+def _server_reply(e: BaseException) -> str:
+    """Ответ SMTP-сервера из исключения («550 5.7.1 Relay access denied» и т. п.);
+    если серверного ответа нет — текст самого исключения (например, «No From: address specified»)."""
+    code = getattr(e, "smtp_code", None)
+    err = getattr(e, "smtp_error", None)
+    if err is None and getattr(e, "recipients", None):
+        err = next(iter(e.recipients.values()), None)  # SMTPRecipientsRefused: {адрес: (код, текст)}
+        code = code or (err[0] if isinstance(err, tuple) and err else None)
+        err = err[1] if isinstance(err, tuple) and len(err) > 1 else err
+    if isinstance(err, bytes):
+        err = err.decode("utf-8", "replace")
+    err = " ".join(str(err or "").split())
+    if code and err:
+        return f"{code} {err}"
+    if err:
+        return err
+    if code:
+        return f"код {code}"
+    return " ".join(str(e).split())  # без кода и ответа: хотя бы текст исключения
+
+
+def _tls_context(insecure: bool):
+    """Контекст TLS; insecure=True — не проверять сертификат (самоподписанный во внутренней сети)."""
+    ctx = ssl.create_default_context()
+    if insecure:
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    return ctx
+
+
+class _NeedTls(Exception):
+    """Внутренний сигнал: вход не удался без шифрования — повторяем через STARTTLS."""
+
+
+def _deliver(s: dict, msg: EmailMessage, security: str, info: dict | None = None) -> None:
+    """Одна попытка отправки с указанным режимом шифрования; ошибки — как есть (разбирает send_email)."""
+    ctx = _tls_context(s["insecure"]) if security != "none" else None
+    client = None
+    try:
+        if security == "ssl":
+            client = smtplib.SMTP_SSL(s["host"], s["port"], timeout=s["timeout"], context=ctx)
+        else:
+            client = smtplib.SMTP(s["host"], s["port"], timeout=s["timeout"])
+        if security == "starttls":
+            client.starttls(context=ctx)
+
+        def remember():  # что сервер объявил: пригодится в тексте ошибки
+            if info is None:
+                return
+            feats = getattr(client, "esmtp_features", None) or {}
+            info["auth"] = " ".join(str(feats.get("auth", "")).split())
+            info["starttls"] = "starttls" in feats
+            info["tried"] = f"{security} (порт {s['port']})"
+
+        if s["user"]:
+            try:
+                client.login(s["user"], s["password"])
+            except smtplib.SMTPAuthenticationError:
+                remember()
+                raise
+            except smtplib.SMTPException as e:
+                # многие серверы разрешают AUTH только внутри TLS: «No suitable authentication
+                # method found» — не про пароль, а про то, что сервер не объявил способ входа
+                remember()
+                if (not s["explicit_security"] and security == "none" and info and info["starttls"]):
+                    raise _NeedTls() from e
+                raise
+        remember()
+        client.send_message(msg)
+    finally:
+        if client is not None:
+            try:
+                client.quit()
+            except (smtplib.SMTPException, OSError):
+                pass
+
+
 def send_email(to: str, subject: str, text: str, html: str | None = None,
                photo: tuple[bytes, str] | None = None) -> None:
     """Синхронная отправка. Бросает NotifyError с понятным русским текстом (без секретов)."""
@@ -132,29 +213,46 @@ def send_email(to: str, subject: str, text: str, html: str | None = None,
     if s is None:
         raise NotifyError("Отправка почты не настроена (не задан SMTP_HOST)")
     msg = build_message(to, subject, text, html, photo)
-    client = None
+    info: dict = {}
     try:
-        if s["security"] == "ssl":
-            client = smtplib.SMTP_SSL(s["host"], s["port"], timeout=s["timeout"])
-        else:
-            client = smtplib.SMTP(s["host"], s["port"], timeout=s["timeout"])
-        if s["security"] == "starttls":
-            client.starttls()
-        if s["user"]:
-            client.login(s["user"], s["password"])
-        client.send_message(msg)
+        try:
+            _deliver(s, msg, s["security"], info)
+        except _NeedTls:
+            _deliver(s, msg, "starttls", info)  # сервер требует TLS перед входом — повторяем с шифрованием
     except smtplib.SMTPAuthenticationError as e:
-        raise NotifyError("SMTP-сервер отклонил логин или пароль отправителя") from e
+        reply = _server_reply(e)
+        raise NotifyError("SMTP-сервер отклонил логин или пароль отправителя"
+                          + (f": {reply}" if reply else "")) from e
+    except smtplib.SMTPRecipientsRefused as e:
+        reply = _server_reply(e)
+        raise NotifyError("SMTP-сервер отказался принять адрес получателя"
+                          + (f": {reply}" if reply else "")) from e
+    except smtplib.SMTPSenderRefused as e:
+        reply = _server_reply(e)
+        raise NotifyError("SMTP-сервер отклонил адрес отправителя (проверьте SMTP_FROM)"
+                          + (f": {reply}" if reply else "")) from e
+    except smtplib.SMTPNotSupportedError as e:
+        raise NotifyError("SMTP-сервер не поддерживает запрошенный режим шифрования "
+                          f"({s['security']}) — измените SMTP_SECURITY или порт") from e
     except smtplib.SMTPConnectError as e:
-        raise NotifyError("Не удалось подключиться к SMTP-серверу") from e
+        reply = _server_reply(e)
+        raise NotifyError("Не удалось подключиться к SMTP-серверу" + (f": {reply}" if reply else "")) from e
+    except smtplib.SMTPServerDisconnected as e:
+        raise NotifyError("SMTP-сервер разорвал соединение — проверьте SMTP_SECURITY "
+                          f"({s['security']}) и порт {s['port']}") from e
+    except (ssl.SSLError, ssl.CertificateError) as e:
+        raise NotifyError(f"Ошибка TLS с SMTP-сервером: {e.__class__.__name__}. "
+                          "Для самоподписанного сертификата задайте SMTP_INSECURE=1") from e
     except (smtplib.SMTPException, OSError) as e:
-        raise NotifyError(f"Не удалось отправить письмо: {e.__class__.__name__}") from e
-    finally:
-        if client is not None:
-            try:
-                client.quit()
-            except (smtplib.SMTPException, OSError):
-                pass
+        reply = _server_reply(e)
+        hint = ""
+        if "authentication method" in reply.lower():  # сервер не объявил CRAM-MD5/PLAIN/LOGIN
+            offered = info.get("auth") or "не объявлены"
+            hint = (f" — сервер не предложил способ входа, который умеет приложение (предложено: {offered}). "
+                    "Приложение умеет CRAM-MD5, PLAIN и LOGIN. Проверьте SMTP_SECURITY "
+                    "(587 → starttls, 465 → ssl) и порт; если вход не нужен — очистите SMTP_USER")
+        raise NotifyError("Не удалось отправить письмо"
+                          + (f": {reply}" if reply else f": {e.__class__.__name__}") + hint) from e
 
 
 class Sender:

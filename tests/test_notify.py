@@ -262,3 +262,125 @@ def test_old_events_not_sent_after_gap(rec, client, monkeypatch):
     rec.add("A111AA77", "A1", ago_min=1)    # свежее событие — уже уходит
     items = poll(monkeypatch).items
     assert any("A111AA77" in m["subject"] for m in items)
+
+
+def test_login_upgrades_to_starttls(monkeypatch):
+    """Сервер не объявляет AUTH без TLS: приложение само повторяет вход через STARTTLS."""
+    import smtplib
+
+    calls = []
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout=None):
+            self.esmtp_features = {"starttls": ""}   # сервер умеет STARTTLS
+            self.tls = False
+
+        def starttls(self, context=None):
+            self.tls = True
+            calls.append("starttls")
+
+        def login(self, user, password):
+            if not self.tls:                          # как у Exchange/Postfix: AUTH только в TLS
+                raise smtplib.SMTPException("No suitable authentication method found.")
+            calls.append("login")
+
+        def send_message(self, msg):
+            calls.append("send")
+
+        def quit(self):
+            pass
+
+    monkeypatch.setenv("SMTP_HOST", "mail.local")
+    monkeypatch.setenv("SMTP_PORT", "25")
+    monkeypatch.delenv("SMTP_SECURITY", raising=False)
+    monkeypatch.setenv("SMTP_USER", "robot")
+    monkeypatch.setenv("SMTP_PASSWORD", "secret")
+    monkeypatch.setattr("smtplib.SMTP", FakeSMTP)
+    notify.send_email("ivan@example.com", "t", "t")
+    assert calls == ["starttls", "login", "send"]
+
+
+def test_login_error_mentions_auth_methods(monkeypatch):
+    """Если TLS не помогает — в ошибке видно ответ сервера и подсказка, а не просто «SMTPException»."""
+    import smtplib
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout=None):
+            self.esmtp_features = {}
+
+        def login(self, user, password):
+            raise smtplib.SMTPException("No suitable authentication method found.")
+
+        def quit(self):
+            pass
+
+    monkeypatch.setenv("SMTP_HOST", "mail.local")
+    monkeypatch.setenv("SMTP_PORT", "25")
+    monkeypatch.setenv("SMTP_SECURITY", "none")
+    monkeypatch.setenv("SMTP_USER", "robot")
+    monkeypatch.setattr("smtplib.SMTP", FakeSMTP)
+    with pytest.raises(notify.NotifyError) as ei:
+        notify.send_email("ivan@example.com", "t", "t")
+    msg = str(ei.value)
+    assert "No suitable authentication method" in msg and "SMTP_SECURITY" in msg
+
+
+def test_auth_without_tls_retried_with_starttls(monkeypatch):
+    """Сервер не объявляет AUTH без шифрования: вход повторяется после STARTTLS (типично для Exchange)."""
+    import smtplib
+
+    calls = []
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout=None):
+            self.esmtp_features = {"starttls": ""}   # STARTTLS умеет, AUTH — только внутри TLS
+            self.tls = False
+
+        def starttls(self, context=None):
+            self.tls = True
+            calls.append("starttls")
+
+        def login(self, user, password):
+            if not self.tls:
+                raise smtplib.SMTPException("No suitable authentication method found.")
+            calls.append("login")
+
+        def send_message(self, msg):
+            calls.append("send")
+
+        def quit(self):
+            pass
+
+    monkeypatch.setenv("SMTP_HOST", "mail.local")
+    monkeypatch.setenv("SMTP_PORT", "25")
+    monkeypatch.delenv("SMTP_SECURITY", raising=False)
+    monkeypatch.setenv("SMTP_USER", "robot")
+    monkeypatch.setenv("SMTP_PASSWORD", "secret")
+    monkeypatch.setattr("smtplib.SMTP", FakeSMTP)
+    notify.send_email("ivan@example.com", "t", "t")
+    assert calls == ["starttls", "login", "send"]
+
+
+def test_login_error_explains_auth(monkeypatch):
+    """Если TLS не помог, в тексте ошибки — ответ сервера и подсказка, а не просто «SMTPException»."""
+    import smtplib
+
+    class FakeSMTP:
+        def __init__(self, host, port, timeout=None):
+            self.esmtp_features = {}
+
+        def login(self, user, password):
+            raise smtplib.SMTPException("No suitable authentication method found.")
+
+        def quit(self):
+            pass
+
+    monkeypatch.setenv("SMTP_HOST", "mail.local")
+    monkeypatch.setenv("SMTP_PORT", "25")
+    monkeypatch.setenv("SMTP_SECURITY", "none")
+    monkeypatch.setenv("SMTP_USER", "robot")
+    monkeypatch.setattr("smtplib.SMTP", FakeSMTP)
+    with pytest.raises(notify.NotifyError) as ei:
+        notify.send_email("ivan@example.com", "t", "t")
+    text = str(ei.value)
+    assert "authentication method" in text and "SMTP_SECURITY" in text

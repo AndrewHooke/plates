@@ -1,12 +1,15 @@
 """Профиль текущего пользователя: почта и подписки на уведомления."""
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from .. import auth, cameras as cameras_cfg, db, local, notify
 
 router = APIRouter(prefix="/api/me", dependencies=[Depends(auth.require_user)])
+log = logging.getLogger("svetofor.notify")
 
 
 class EmailIn(BaseModel):
@@ -74,5 +77,6 @@ def test_email(me: dict = Depends(auth.require_user)):
         notify.send_email(email, "Светофор: проверка почты",
                           "Это письмо отправлено из «Светофора» для проверки настроек почты.")
     except notify.NotifyError as e:
+        log.warning("notify: проверка почты не удалась: %s", e)
         raise HTTPException(502, str(e)) from e
     return {"sent": True}
