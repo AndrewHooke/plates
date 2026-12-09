@@ -85,7 +85,7 @@ def test_user_forbidden_on_admin_but_has_rest(user_client, rec):
 def test_users_crud_and_guards(client, user_client):
     users = client.get("/api/admin/users").json()
     assert [u["username"] for u in users] == ["admin", "ivan"]
-    assert all(set(u) == {"id", "username", "role", "created_at"} for u in users)
+    assert all(set(u) == {"id", "username", "role", "email", "created_at"} for u in users)
     admin_id, ivan_id = users[0]["id"], users[1]["id"]
     assert client.delete(f"/api/admin/users/{admin_id}").status_code == 409  # себя
     assert client.put(f"/api/admin/users/{admin_id}", json={"role": "user"}).status_code == 409  # последний админ

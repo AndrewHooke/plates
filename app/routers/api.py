@@ -10,7 +10,7 @@ from fastapi.responses import RedirectResponse, Response
 from pydantic import BaseModel, Field, field_validator
 
 from .. import cameras as cameras_cfg
-from .. import auth, db, local, photos, service
+from .. import auth, db, local, notify, photos, service
 from ..config import (EXPIRY_DAYS, 
                       MAX_LOOKBACK_MINUTES, get_settings)
 from ..plates import check_plate, normalize_plate
@@ -27,7 +27,9 @@ def config():
             "fuzzy_threshold": s.fuzzy_threshold, "history_limit": s.history_limit,
             "expiry_days": EXPIRY_DAYS,
             "cameras_configured": len(cameras_cfg.configured()),
-            "findface_webhook_port": int(os.environ.get("FINDFACE_WEBHOOK_PORT") or 8189)}
+            "findface_webhook_port": int(os.environ.get("FINDFACE_WEBHOOK_PORT") or 8189),
+            "smtp_configured": notify.smtp_settings() is not None,
+            "notify_poll_seconds": notify.poll_seconds()}
 
 
 @public_router.get("/health")

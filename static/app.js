@@ -268,12 +268,13 @@ function renderChrome() {
     const k = b.dataset.nav;
     b.classList.toggle('on', (k === 'monitor' && m) || (k !== 'monitor' && k === S.view));
   });
-  $('#view-title').textContent = S.view === 'cameras' ? 'Камеры' : S.view === 'users' ? 'Пользователи' : S.view === 'watch' ? 'Списки камер' : S.view === 'setup' ? 'Конфигурация сессии' : (S.tab === 'b' ? 'Мониторинг · Камеры Б' : 'Мониторинг · Чёрный список');
+  $('#view-title').textContent = S.view === 'cameras' ? 'Камеры' : S.view === 'users' ? 'Пользователи' : S.view === 'profile' ? 'Профиль' : S.view === 'watch' ? 'Списки камер' : S.view === 'setup' ? 'Конфигурация сессии' : (S.tab === 'b' ? 'Мониторинг · Камеры Б' : 'Мониторинг · Чёрный список');
   $('#v-setup').hidden = S.view !== 'setup';
   $('#v-monitor').hidden = !m;
   $('#v-watch').hidden = S.view !== 'watch';
   $('#v-cameras').hidden = S.view !== 'cameras';
   $('#v-users').hidden = S.view !== 'users';
+  $('#v-profile').hidden = S.view !== 'profile';
   $$('.tab').forEach(t => t.classList.toggle('on', t.dataset.tab === S.tab));
   $('#nosession').hidden = on;
   $('#tab-b').hidden = !(on && S.tab === 'b');
@@ -288,12 +289,13 @@ function go(view, tab) {
   if (view === 'setup' && !S.session) loadCameras(true);
   if (view === 'monitor' && S.session) { renderCamsB(); renderBlacklist(); }
   if (view === 'watch') watchOpen();
+  if (view === 'profile') profileOpen();
   if (view === 'cameras') { renderAdminCams(); loadAdminCams(); }
   if (view === 'users') { renderUsers(); loadUsers(); }
 }
 document.addEventListener('click', e => {
   const n = e.target.closest('[data-nav]');
-  if (n) { const k = n.dataset.nav; if (['setup', 'watch', 'monitor', 'cameras', 'users'].includes(k)) go(k); return; }
+  if (n) { const k = n.dataset.nav; if (['setup', 'watch', 'profile', 'monitor', 'cameras', 'users'].includes(k)) go(k); return; }
   const t = e.target.closest('.tab');
   if (t) go('monitor', t.dataset.tab);
 });
@@ -848,6 +850,201 @@ $('#w-save').addEventListener('click', async () => {
   } catch (e) { setErr('action', e); }
 });
 
+/* ================= Профиль ================= */
+const ME = { loaded: false, email: '', smtp: true, monitor: false, watch: {}, busy: false };
+let meLoading = false;
+
+function profileErr(sel, e) {
+  const el = $(sel); if (!el) return;
+  if (!e) { el.hidden = true; el.textContent = ''; return; }
+  if (e.status === 401) return;
+  el.hidden = false; el.textContent = e.message || String(e);
+}
+function flashSaved(sel) {
+  const el = $(sel); if (!el) return;
+  el.hidden = false;
+  clearTimeout(el._t);                       // таймер — на своём элементе, чтобы две надписи не мешали друг другу
+  el._t = setTimeout(() => { el.hidden = true; }, 3000);
+}
+const mwatch = id => ME.watch[String(id)] || { in_list: false, out_list: false };
+function applyNotifications(n) {
+  const w = n && n.watch && typeof n.watch === 'object' ? n.watch : {};
+  ME.monitor = !!(n && n.monitor);
+  ME.watch = {};
+  Object.keys(w).forEach(id => {
+    const x = w[id] || {};
+    ME.watch[String(id)] = { in_list: !!x.in_list, out_list: !!x.out_list };
+  });
+}
+function applyMe(m) {
+  if (!m || typeof m !== 'object') return;
+  ME.email = typeof m.email === 'string' ? m.email : '';
+  if (typeof m.smtp_configured === 'boolean') ME.smtp = m.smtp_configured;
+  applyNotifications(m.notifications);
+  ME.loaded = true;
+}
+function renderProfileMeta() {
+  const u = S.user || {};
+  $('#p-username').textContent = u.username || '—';
+  $('#p-role').textContent = ROLE[u.role] || u.role || '—';
+  $('#p-smtp-note').hidden = ME.smtp || !ME.loaded;
+  $('#p-test').disabled = !ME.loaded || !ME.smtp || ME.busy;
+  // пока профиль не загружен, сохранение подписок стёрло бы их пустым набором
+  $('#p-monitor').disabled = !ME.loaded;
+  $('#p-notify-save').disabled = !ME.loaded || ME.busy;
+}
+function renderProfileCams() {
+  const box = $('#p-cams');
+  if (!S.camsLoaded) { setHTML(box, '<div class="prof-empty">Загрузка камер…</div>'); return; }
+  if (!ME.loaded) { setHTML(box, '<div class="prof-empty">Не удалось загрузить подписки — обновите страницу.</div>'); return; }
+  if (!S.cameras.length) { setHTML(box, `<div class="prof-empty">${noCamsHTML()}</div>`); return; }
+  setHTML(box, S.cameras.map(c => {
+    const w = mwatch(c.id), id = esc(c.id);
+    return '<div class="prow">' +
+      `<div class="prow-txt"><span class="prow-name">${esc(wname(c))}</span><span class="prow-conn">${esc(wconn(c))}</span></div>` +
+      `<label class="pchk"><input type="checkbox" data-pcam="${id}" data-kind="in_list"${w.in_list ? ' checked' : ''}><span>из списка</span></label>` +
+      `<label class="pchk"><input type="checkbox" data-pcam="${id}" data-kind="out_list"${w.out_list ? ' checked' : ''}><span>нет в списке</span></label>` +
+      '</div>';
+  }).join(''));
+}
+function setEmailValue() {
+  const em = $('#p-email');
+  if (document.activeElement !== em) em.value = ME.email;
+}
+function renderProfile() {
+  renderProfileMeta(); setEmailValue(); renderProfileCams();
+  $('#p-monitor').checked = ME.monitor;   // чекбокс перерисовываем только при загрузке данных, не при сохранении
+}
+async function loadMe() {
+  try {
+    const m = await api('GET', '/api/me');
+    clrErr('profile');
+    applyMe(m);
+  } catch (e) {
+    if (e.status !== 401) setErr('profile', e, profileOpen);
+  }
+  renderProfile();
+}
+async function loadProfileCams() {
+  try {
+    const l = await api('GET', '/api/cameras?days=30');
+    S.cameras = Array.isArray(l) ? l : [];
+    S.camsLoaded = true;
+  } catch (e) {
+    if (e.status !== 401 && !S.camsLoaded) setErr('profile', e, profileOpen);
+  }
+  renderProfileCams();
+}
+async function profileOpen() {
+  if (meLoading) return;
+  meLoading = true;
+  renderProfileMeta(); setEmailValue();
+  setHTML($('#p-cams'), '<div class="prof-empty">Загрузка…</div>');
+  try {
+    await loadMe();          // сначала подписки, потом чекбоксы — без мигания «всё снято»
+    await loadProfileCams();
+  } finally {
+    meLoading = false; renderProfileMeta();
+    if (S.view === 'profile') renderProfileCams();
+  }
+}
+$('#user-box').addEventListener('click', () => go('profile'));
+
+$('#p-email-form').addEventListener('submit', async e => {
+  e.preventDefault();
+  if (ME.busy) return;
+  const email = $('#p-email').value.trim();
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    profileErr('#p-email-err', new Error('Укажите корректный адрес почты')); $('#p-email').focus(); return;
+  }
+  profileErr('#p-email-err', null);
+  const btn = $('#p-email-save');
+  ME.busy = true; btn.disabled = true;
+  try {
+    const m = await api('PUT', '/api/me', { email });
+    applyMe(m);
+    $('#p-email').value = ME.email;
+    flashSaved('#p-email-saved');
+  } catch (er) { if (er.status !== 401) profileErr('#p-email-err', er); }
+  finally { ME.busy = false; btn.disabled = false; renderProfileMeta(); }
+});
+$('#p-email').addEventListener('input', () => {
+  $('#p-email-saved').hidden = true;
+  profileErr('#p-email-err', null);
+  testMsg('', '');
+});
+
+function testMsg(text, kind) {
+  const el = $('#p-test-msg');
+  el.hidden = !text;
+  el.textContent = text || '';
+  el.className = 'prof-msg' + (kind ? ' ' + kind : '');
+}
+$('#p-test').addEventListener('click', async () => {
+  if (ME.busy || !ME.loaded) return;
+  if (!ME.smtp) { testMsg('Почта не настроена администратором', 'err'); return; }
+  const typed = $('#p-email').value.trim();
+  if (!ME.email) {
+    testMsg(typed ? 'Сначала сохраните адрес почты' : 'Сначала укажите и сохраните адрес почты', 'err');
+    $('#p-email').focus(); return;
+  }
+  if (typed !== ME.email) { testMsg('Сначала сохраните адрес почты', 'err'); $('#p-email').focus(); return; }
+  ME.busy = true; renderProfileMeta(); testMsg('Отправка…', '');
+  try {
+    await api('POST', '/api/me/test-email');
+    testMsg('Тестовое письмо отправлено — проверьте почту', 'ok');
+  } catch (e) {
+    if (e.status === 401) return;
+    if (e.status === 409) testMsg('Почта не настроена администратором', 'err');
+    else testMsg(e.message || 'Не удалось отправить письмо', 'err');
+  } finally { ME.busy = false; renderProfileMeta(); }
+});
+
+$('#p-monitor').addEventListener('change', e => {
+  ME.monitor = !!e.target.checked;
+  $('#p-notify-saved').hidden = true;
+  profileErr('#p-notify-err', null);
+});
+$('#p-cams').addEventListener('change', e => {
+  const cb = e.target.closest('input[data-pcam]'); if (!cb) return;
+  const id = cb.dataset.pcam;
+  const w = ME.watch[id] || (ME.watch[id] = { in_list: false, out_list: false });
+  w[cb.dataset.kind] = !!cb.checked;
+  $('#p-notify-saved').hidden = true;
+  profileErr('#p-notify-err', null);
+});
+$('#p-notify-save').addEventListener('click', async () => {
+  if (ME.busy) return;
+  const btn = $('#p-notify-save');
+  const rows = [], extra = [], seen = {};
+  S.cameras.forEach(c => {
+    const w = ME.watch[String(c.id)];
+    seen[String(c.id)] = true;
+    if (w && (w.in_list || w.out_list)) rows.push({ camera_id: c.id, in_list: !!w.in_list, out_list: !!w.out_list });
+  });
+  // подписки на камеры вне активного списка (например, архивные) не теряем
+  Object.keys(ME.watch).forEach(id => {
+    const w = ME.watch[id];
+    if (seen[id] || !w || (!w.in_list && !w.out_list)) return;
+    extra.push({ camera_id: id, in_list: !!w.in_list, out_list: !!w.out_list });
+  });
+  ME.busy = true; btn.disabled = true; profileErr('#p-notify-err', null);
+  try {
+    let r;
+    try {
+      r = await api('PUT', '/api/me/notifications', { monitor: !!ME.monitor, watch: rows.concat(extra) });
+    } catch (e) {
+      if (e.status !== 422 || !extra.length) throw e;   // камера из подписок исчезла — сохраняем без неё
+      r = await api('PUT', '/api/me/notifications', { monitor: !!ME.monitor, watch: rows });
+    }
+    // ответ — либо {monitor, watch}, либо полный объект профиля {notifications:{...}}
+    if (r && r.notifications && typeof r.notifications === 'object') applyNotifications(r.notifications);
+    else if (r && typeof r === 'object') applyNotifications(r);
+    flashSaved('#p-notify-saved');
+  } catch (er) { if (er.status !== 401) profileErr('#p-notify-err', er); }
+  finally { ME.busy = false; btn.disabled = false; renderProfileMeta(); renderProfileCams(); }
+});
+
 /* ================= администрирование: камеры и пользователи ================= */
 const ROLE = { admin: 'Администратор', user: 'Пользователь' };
 const ADM = { cams: [], camsLoaded: false, delCam: null, busy: false, users: [], usersLoaded: false, delUser: null, pwUser: null, editing: null, modalType: null };
@@ -1056,7 +1253,9 @@ function renderUsers() {
       ? `<span class="tbadge iflow">${ROLE[u.role] || esc(u.role)}</span>`
       : `<select class="fin" data-act="u-role" data-id="${id}" aria-label="Роль">` +
         Object.keys(ROLE).map(r => `<option value="${r}"${u.role === r ? ' selected' : ''}>${ROLE[r]}</option>`).join('') + '</select>';
+    const mail = u.email ? `почта: ${esc(u.email)}` : 'почта не указана';
     let h = `<div class="aitem"><div class="arow u3"><div><div class="a-name">${esc(u.username)}${me ? '<span class="selfpill">это вы</span>' : ''}</div>` +
+      `<div class="a-sub a-mail${u.email ? '' : ' off'}">${mail}</div>` +
       `<div class="a-sub">Создан ${fmtDate(u.created_at)}</div></div>${role}` +
       `<div class="a-acts"><button class="abtn" data-act="u-pw" data-id="${id}"><i class="ti ti-settings"></i>Сбросить пароль</button>` +
       (me ? '' : `<button class="delbtn" data-act="u-del" data-id="${id}"><i class="ti ti-trash"></i>Удалить</button>`) + '</div></div>';
@@ -1110,11 +1309,14 @@ $('#u-list').addEventListener('keydown', e => {
 $('#u-form').addEventListener('submit', async e => {
   e.preventDefault();
   const username = $('#u-name').value.trim(), password = $('#u-pass').value, role = $('#u-role').value;
+  const email = $('#u-email').value.trim();
   if (!username || !password) { pageErr('#u-add-err', new Error('Укажите логин и пароль')); return; }
   const btn = $('#u-add'); btn.disabled = true; pageErr('#u-add-err', null);
   try {
-    await api('POST', '/api/admin/users', { username, password, role });
-    $('#u-name').value = ''; $('#u-pass').value = ''; $('#u-role').value = 'user';
+    const body = { username, password, role };
+    if (email) body.email = email;
+    await api('POST', '/api/admin/users', body);
+    $('#u-name').value = ''; $('#u-pass').value = ''; $('#u-role').value = 'user'; $('#u-email').value = '';
     await loadUsers();
   } catch (er) { pageErr('#u-add-err', er); }
   finally { btn.disabled = false; }
@@ -1154,6 +1356,14 @@ function resetApp() {
   S.session = null; S.cameras = []; S.camsLoaded = false; S.roles = {}; S.view = 'setup'; S.tab = 'b';
   Object.assign(W, { active: [], archived: [], sel: null, items: [], more: false, loading: false });
   Object.assign(ADM, { cams: [], camsLoaded: false, delCam: null, busy: false, users: [], usersLoaded: false, delUser: null, pwUser: null });
+  Object.assign(ME, { loaded: false, email: '', smtp: true, monitor: false, watch: {}, busy: false });
+  ['#p-email-err', '#p-notify-err'].forEach(sel => { const el = $(sel); if (el) { el.hidden = true; el.textContent = ''; } });
+  ['#p-email-saved', '#p-notify-saved'].forEach(sel => { const el = $(sel); if (el) { el.hidden = true; clearTimeout(el._t); } });
+  const tm = $('#p-test-msg'); if (tm) { tm.hidden = true; tm.textContent = ''; tm.className = 'prof-msg'; }
+  ['#p-email-save', '#p-notify-save'].forEach(sel => { const el = $(sel); if (el) el.disabled = false; });
+  const em = $('#p-email'); if (em) em.value = '';
+  $('#p-monitor').checked = false;
+  setHTML($('#p-cams'), '');
   Object.keys(errors).forEach(k => delete errors[k]); renderErr();
   renderChrome(); renderCams(); renderAdminCams(); renderUsers(); renderWatchSide(); renderWatchBody();
 }
@@ -1165,7 +1375,8 @@ function applyUser() {
   $('#user-name').textContent = u.username;
   $('#user-role').textContent = ROLE[u.role] || u.role;
   $('#user-ava').textContent = String(u.username || '?').charAt(0);
-  $('#user-box').title = `${u.username} · ${ROLE[u.role] || u.role}`;
+  $('#user-box').title = 'Профиль и уведомления';
+  $('#user-box').setAttribute('aria-label', `Профиль и уведомления · ${u.username}`);
 }
 function enterApp(user) {
   S.user = user;
@@ -1217,6 +1428,7 @@ async function boot() {
   let failed = null;
   if (cfg.status === 'fulfilled' && cfg.value) {
     Object.assign(S.config, cfg.value);
+    if (cfg.value.smtp_configured === false) ME.smtp = false;
   } else if (cfg.status === 'rejected') failed = cfg.reason;
   buildChips();
   if (cams.status === 'fulfilled') { S.cameras = Array.isArray(cams.value) ? cams.value : []; S.camsLoaded = true; }

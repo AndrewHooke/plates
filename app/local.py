@@ -35,7 +35,11 @@ CREATE INDEX IF NOT EXISTS ix_journal_created ON journal(created_at);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS users(
   id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE COLLATE NOCASE,
-  password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('admin','user')), created_at TEXT NOT NULL);
+  password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK (role IN ('admin','user')), created_at TEXT NOT NULL,
+  email TEXT);
+CREATE TABLE IF NOT EXISTS notify_prefs(
+  user_id INTEGER NOT NULL, kind TEXT NOT NULL, camera_id TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY(user_id, kind, camera_id));
 CREATE TABLE IF NOT EXISTS auth_sessions(
   token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS ix_auth_sessions_user ON auth_sessions(user_id);
@@ -62,6 +66,9 @@ def conn():
             Path(path).parent.mkdir(parents=True, exist_ok=True)
             c = sqlite3.connect(path)
             c.executescript(SCHEMA)
+            cols = {r[1] for r in c.execute("PRAGMA table_info(users)")}
+            if "email" not in cols:  # БД создана прежней версией — добавляем колонку почты
+                c.execute("ALTER TABLE users ADD COLUMN email TEXT")
             c.commit()
             c.close()
             _inited.add(path)
@@ -392,8 +399,12 @@ def cameras_seed(rows: list[dict]) -> None:
 
 
 # ---------- пользователи и сессии входа ----------
+UNSET = object()  # параметр не передан (email может быть установлен в None/"")
+
+
 def _user(r) -> dict:
-    return {"id": r["id"], "username": r["username"], "role": r["role"], "created_at": iso(r["created_at"])}
+    return {"id": r["id"], "username": r["username"], "role": r["role"], "email": r["email"],
+            "created_at": iso(r["created_at"])}
 
 
 def users_count() -> int:
@@ -419,15 +430,21 @@ def users_get_by_name(username: str) -> dict | None:
     return {**_user(r), "password_hash": r["password_hash"]} if r else None
 
 
-def users_create(username: str, password_hash: str, role: str, only_if_empty: bool = False) -> dict | None:
+def _norm_email(email: str | None) -> str | None:
+    email = (email or "").strip()
+    return email or None
+
+
+def users_create(username: str, password_hash: str, role: str, only_if_empty: bool = False,
+                 email: str | None = None) -> dict | None:
     """Conflict — логин занят. None — only_if_empty и пользователи уже есть."""
     with conn() as c:
         c.execute("BEGIN IMMEDIATE")
         if only_if_empty and c.execute("SELECT 1 FROM users").fetchone():
             return None
         try:
-            cur = c.execute("INSERT INTO users(username,password_hash,role,created_at) VALUES (?,?,?,?)",
-                            (username, password_hash, role, now_s()))
+            cur = c.execute("INSERT INTO users(username,password_hash,role,created_at,email) VALUES (?,?,?,?,?)",
+                            (username, password_hash, role, now_s(), _norm_email(email)))
         except sqlite3.IntegrityError:
             raise Conflict("Пользователь с таким логином уже существует") from None
         r = c.execute("SELECT * FROM users WHERE id=?", (cur.lastrowid,)).fetchone()
@@ -438,7 +455,9 @@ def _admins_left(c, exclude_id: int) -> int:
     return c.execute("SELECT COUNT(*) FROM users WHERE role='admin' AND id<>?", (exclude_id,)).fetchone()[0]
 
 
-def users_update(user_id: int, password_hash: str | None = None, role: str | None = None) -> dict | None:
+def users_update(user_id: int, password_hash: str | None = None, role: str | None = None,
+                 email=UNSET) -> dict | None:
+    """email=UNSET — не трогать; None/"" — очистить; иначе записать."""
     with conn() as c:
         c.execute("BEGIN IMMEDIATE")
         r = c.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
@@ -451,8 +470,15 @@ def users_update(user_id: int, password_hash: str | None = None, role: str | Non
             c.execute("DELETE FROM auth_sessions WHERE user_id=?", (user_id,))
         if role:
             c.execute("UPDATE users SET role=? WHERE id=?", (role, user_id))
+        if email is not UNSET:
+            c.execute("UPDATE users SET email=? WHERE id=?", (_norm_email(email), user_id))
         r = c.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
     return _user(r)
+
+
+def users_set_email(user_id: int, email: str | None) -> dict | None:
+    """Устанавливает/очищает почту пользователя. None — пользователя нет."""
+    return users_update(user_id, email=email)
 
 
 def users_delete(user_id: int) -> bool:
@@ -464,8 +490,70 @@ def users_delete(user_id: int) -> bool:
         if r["role"] == "admin" and _admins_left(c, user_id) == 0:
             raise Conflict("Нельзя удалить последнего администратора")
         c.execute("DELETE FROM auth_sessions WHERE user_id=?", (user_id,))
+        c.execute("DELETE FROM notify_prefs WHERE user_id=?", (user_id,))
         c.execute("DELETE FROM users WHERE id=?", (user_id,))
     return True
+
+
+# ---------- уведомления на почту ----------
+def notify_prefs_get(user_id: int) -> dict:
+    """{"monitor": bool, "watch": {camera_id: {"in_list": bool, "out_list": bool}}}"""
+    with conn() as c:
+        rows = c.execute("SELECT kind, camera_id FROM notify_prefs WHERE user_id=?", (user_id,)).fetchall()
+    monitor, watch = False, {}
+    for r in rows:
+        if r["kind"] == "monitor":
+            monitor = True
+        elif r["kind"] == "watch_in":
+            watch.setdefault(r["camera_id"], {"in_list": False, "out_list": False})["in_list"] = True
+        elif r["kind"] == "watch_out":
+            watch.setdefault(r["camera_id"], {"in_list": False, "out_list": False})["out_list"] = True
+    return {"monitor": monitor, "watch": watch}
+
+
+def notify_prefs_set(user_id: int, monitor: bool, watch: dict) -> None:
+    """Полная замена подписок пользователя (одной транзакцией)."""
+    rows = []
+    if monitor:
+        rows.append((user_id, "monitor", ""))
+    for camera_id, flags in (watch or {}).items():
+        if flags.get("in_list"):
+            rows.append((user_id, "watch_in", camera_id))
+        if flags.get("out_list"):
+            rows.append((user_id, "watch_out", camera_id))
+    with conn() as c:
+        c.execute("BEGIN IMMEDIATE")
+        c.execute("DELETE FROM notify_prefs WHERE user_id=?", (user_id,))
+        c.executemany("INSERT INTO notify_prefs VALUES (?,?,?)", rows)
+
+
+def notify_targets() -> list[dict]:
+    """Пользователи с непустой почтой: [{"id","username","email","monitor","watch"}]."""
+    with conn() as c:
+        users = [dict(r) for r in c.execute(
+            "SELECT id, username, email FROM users WHERE email IS NOT NULL AND trim(email) <> '' ORDER BY id")]
+        if not users:
+            return []
+        ids = [u["id"] for u in users]
+        marks = ",".join("?" * len(ids))
+        rows = c.execute(f"SELECT user_id, kind, camera_id FROM notify_prefs WHERE user_id IN ({marks})",
+                         ids).fetchall()
+    by_user: dict[int, list] = {}
+    for r in rows:
+        by_user.setdefault(r["user_id"], []).append((r["kind"], r["camera_id"]))
+    out = []
+    for u in users:
+        monitor, watch = False, {}
+        for kind, camera_id in by_user.get(u["id"], []):
+            if kind == "monitor":
+                monitor = True
+            elif kind == "watch_in":
+                watch.setdefault(camera_id, {"in_list": False, "out_list": False})["in_list"] = True
+            elif kind == "watch_out":
+                watch.setdefault(camera_id, {"in_list": False, "out_list": False})["out_list"] = True
+        out.append({"id": u["id"], "username": u["username"], "email": u["email"],
+                    "monitor": monitor, "watch": watch})
+    return out
 
 
 def auth_session_create(token_hash: str, user_id: int, days: int) -> None:

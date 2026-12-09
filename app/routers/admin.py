@@ -6,7 +6,7 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from .. import auth, db, local
+from .. import auth, db, local, notify
 from .. import cameras as cameras_cfg
 
 router = APIRouter(prefix="/api/admin", dependencies=[Depends(auth.require_admin)])
@@ -118,11 +118,23 @@ class UserIn(BaseModel):
     username: str
     password: str
     role: Literal["admin", "user"] = "user"
+    email: Optional[str] = None
 
 
 class UserPut(BaseModel):
     password: Optional[str] = None
     role: Optional[Literal["admin", "user"]] = None
+    email: Optional[str] = None
+
+
+def _email_or_422(value: str) -> str:
+    """Нормализованный адрес; пустая строка допустима (очистка), иначе проверка формата."""
+    email = (value or "").strip()
+    if email:
+        err = notify.validate_email(email)
+        if err:
+            raise HTTPException(422, err)
+    return email
 
 
 @router.get("/users")
@@ -136,7 +148,9 @@ def users_create(body: UserIn):
     err = auth.validate_credentials(username, body.password)
     if err:
         raise HTTPException(422, err)
-    return _save_user(lambda: local.users_create(username, auth.hash_password(body.password), body.role))
+    email = _email_or_422(body.email or "")
+    return _save_user(lambda: local.users_create(username, auth.hash_password(body.password), body.role,
+                                                email=email or None))
 
 
 def _save_user(fn):
@@ -152,8 +166,9 @@ def users_update(user_id: int, body: UserPut):
         err = auth.validate_credentials("xxx", body.password)
         if err:
             raise HTTPException(422, err)
+    email = local.UNSET if body.email is None else _email_or_422(body.email)
     res = _save_user(lambda: local.users_update(
-        user_id, auth.hash_password(body.password) if body.password else None, body.role))
+        user_id, auth.hash_password(body.password) if body.password else None, body.role, email=email))
     if res is None:
         raise HTTPException(404, "Пользователь не найден")
     return res

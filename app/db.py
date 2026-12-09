@@ -211,6 +211,27 @@ def fetch_events(cameras: list[str], since: datetime, *, strict: bool = False,
     return [_row(r) for r in _run(sql, params, expanding)]
 
 
+def max_event_id() -> int | None:
+    """Наибольший числовой id события в БД (None — событий нет или id не число)."""
+    s = get_settings()
+    rows = _run(f"SELECT MAX({_ident(s.col_id)}) AS id FROM {_ident(s.table)}", {})
+    v = rows[0]["id"] if rows else None
+    if v is None:
+        return None
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def fetch_events_after(after_id: int, limit: int = 200) -> list[dict]:
+    """События с id > after_id по возрастанию id (все камеры, включая архивные)."""
+    s = get_settings()
+    sql = (f"SELECT {_select_cols()} FROM {_ident(s.table)} WHERE {_ident(s.col_id)} > :after "
+           f"ORDER BY {_ident(s.col_id)} ASC LIMIT :lim")
+    return [_row(r) for r in _run(sql, {"after": after_id, "lim": int(limit)})]
+
+
 def get_event(event_id) -> dict | None:
     s = get_settings()
     if isinstance(event_id, str) and event_id.lstrip("-").isdigit():

@@ -57,15 +57,16 @@
       <button class="nav-btn" data-nav="setup" title="Конфигурация сессии" aria-label="Конфигурация"><i class="ti ti-settings"></i><span class="lbl">Настройка</span></button>
       <button class="nav-btn" data-nav="monitor" title="Мониторинг: камеры Б и чёрный список" aria-label="Мониторинг"><i class="ti ti-eye"></i><span class="lbl nav-bl">Мониторинг <span class="badge js-active-count">0</span></span></button>
       <button class="nav-btn" data-nav="watch" title="Списки номеров по камерам" aria-label="Списки камер"><i class="ti ti-device-cctv"></i><span class="lbl">Списки камер</span></button>
+      <button class="nav-btn" data-nav="profile" title="Профиль и уведомления" aria-label="Профиль"><i class="ti ti-info-circle"></i><span class="lbl">Профиль</span></button>
       <button class="nav-btn admin-only" data-nav="cameras" title="Настройка камер (администратор)" aria-label="Камеры" hidden><i class="ti ti-camera"></i><span class="lbl">Камеры</span></button>
       <button class="nav-btn admin-only" data-nav="users" title="Пользователи (администратор)" aria-label="Пользователи" hidden><i class="ti ti-shield-check"></i><span class="lbl">Пользователи</span></button>
     </nav>
 
     <div class="side-foot">
-      <div class="user-box" id="user-box" hidden>
+      <button type="button" class="user-box" id="user-box" title="Профиль и уведомления" aria-label="Профиль и уведомления" hidden>
         <span class="user-ava" id="user-ava"></span>
         <span class="lbl user-txt"><span class="user-name" id="user-name"></span><span class="user-role" id="user-role"></span></span>
-      </div>
+      </button>
       <button class="foot-btn js-logout" id="logout-btn" title="Выйти" aria-label="Выйти" hidden><i class="ti ti-arrow-back-up"></i><span class="lbl">Выйти</span></button>
       <div class="side-pill"><span class="dot9 js-pill-dot"></span><span class="lbl js-pill-text">Не настроена</span></div>
       <button class="foot-btn js-theme" title="Сменить тему" aria-label="Сменить тему"><i class="ti ti-sun js-theme-icon"></i><span class="lbl js-theme-label">Светлая тема</span></button>
@@ -252,12 +253,55 @@
             <label class="fld"><span class="cap">Логин</span><input id="u-name" class="stf-in fin" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
             <label class="fld"><span class="cap">Пароль</span><input id="u-pass" class="stf-in fin" type="password" autocomplete="new-password"></label>
             <label class="fld"><span class="cap">Роль</span><select id="u-role" class="fin"><option value="user">Пользователь</option><option value="admin">Администратор</option></select></label>
+            <label class="fld"><span class="cap">Email</span><input id="u-email" class="stf-in fin" type="email" autocomplete="off" spellcheck="false" placeholder="необязательно"></label>
             <button type="submit" class="primary" id="u-add"><i class="ti ti-plus"></i>Добавить</button>
           </div>
           <div class="form-err" id="u-add-err" role="alert" hidden></div>
         </form>
         <div class="form-err" id="u-err" role="alert" hidden></div>
         <div class="card" id="u-list"></div>
+      </div>
+
+      <!-- ===== Профиль ===== -->
+      <div id="v-profile" class="view profile" hidden>
+        <section class="card prof-card">
+          <div class="cap">Профиль</div>
+          <h2 class="h2">Аккаунт</h2>
+          <div class="prof-meta">
+            <div class="prof-ro"><span class="cap">Логин</span><span class="prof-val" id="p-username">—</span></div>
+            <div class="prof-ro"><span class="cap">Роль</span><span class="prof-val" id="p-role">—</span></div>
+          </div>
+          <form class="adm-form prof-form" id="p-email-form" novalidate>
+            <div class="adm-formrow">
+              <label class="fld"><span class="cap">Email для уведомлений</span>
+                <input id="p-email" class="stf-in fin" type="email" autocomplete="off" spellcheck="false" placeholder="name@example.com">
+              </label>
+              <button type="submit" class="primary" id="p-email-save"><i class="ti ti-check"></i>Сохранить</button>
+              <span class="prof-saved" id="p-email-saved" hidden>Сохранено</span>
+            </div>
+            <div class="form-err" id="p-email-err" role="alert" hidden></div>
+          </form>
+          <div class="prof-test">
+            <button type="button" class="abtn" id="p-test" disabled><i class="ti ti-refresh"></i>Проверить почту</button>
+            <span class="prof-msg" id="p-test-msg" hidden></span>
+          </div>
+          <div class="note warn" id="p-smtp-note" hidden><i class="ti ti-info-circle"></i><span>Почта не настроена администратором — письма не отправляются.</span></div>
+        </section>
+
+        <section class="card prof-card">
+          <div class="cap">Уведомления</div>
+          <h2 class="h2">Письма о событиях</h2>
+          <label class="chk prof-chk"><input type="checkbox" id="p-monitor"><span>Мониторинг · камеры Б: номер из чёрного списка (список А)</span></label>
+          <p class="prof-hint">Письмо придёт с фото, номером, камерой и временем события.</p>
+          <div class="cap">Списки камер</div>
+          <p class="prof-hint">Выберите камеры и события: номер <b>из списка</b> камеры или номер, которого в её списке <b>нет</b>.</p>
+          <div class="prof-cams" id="p-cams"></div>
+          <div class="prof-actions">
+            <button type="button" class="primary" id="p-notify-save"><i class="ti ti-check"></i>Сохранить уведомления</button>
+            <span class="prof-saved" id="p-notify-saved" hidden>Сохранено</span>
+          </div>
+          <div class="form-err" id="p-notify-err" role="alert" hidden></div>
+        </section>
       </div>
 
     </main>

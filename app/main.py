@@ -12,12 +12,13 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import auth, cameras, db, local
+from . import auth, cameras, db, local, notify
 from .config import BASE_DIR
 from .db import DBUnavailable
 from .routers.admin import router as admin_router
 from .routers.api import public_router, router
 from .routers.auth import router as auth_router
+from .routers.me import router as me_router
 from .routers.watch import router as watch_router
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -77,8 +78,19 @@ async def lifespan(app: FastAPI):
         ingest_proc = start_ingest(cams)
     except Exception:
         log.exception("ingest: не удалось запустить приём номеров")
+    notifier = None
+    try:
+        if notify.smtp_settings() is not None:
+            notifier = notify.Notifier().start()
+            log.info("notify: рассылка уведомлений включена (опрос раз в %d с)", notify.poll_seconds())
+        else:
+            log.info("notify: рассылка уведомлений выключена (SMTP_HOST не задан)")
+    except Exception:
+        log.exception("notify: не удалось запустить рассылку уведомлений")
     yield
     stop_ingest(ingest_proc)
+    if notifier is not None:
+        notifier.stop()
     if scheduler.running:
         scheduler.shutdown(wait=False)
 
@@ -89,6 +101,7 @@ app.include_router(auth_router)
 app.include_router(admin_router)
 app.include_router(router)
 app.include_router(watch_router)
+app.include_router(me_router)
 
 
 @app.exception_handler(DBUnavailable)
