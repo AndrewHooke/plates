@@ -12,4 +12,4 @@ if [ ! -x .venv/bin/python ]; then
 fi
 if [ -f .env ]; then set -a; . ./.env; set +a; fi
 
-exec .venv/bin/uvicorn app.main:app --host "${HOST:-0.0.0.0}" --port "${PORT:-8000}"
+exec .venv/bin/uvicorn app.main:app --host "${HOST:-0.0.0.0}" --port "${PORT:-8187}"
