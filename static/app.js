@@ -757,8 +757,9 @@ $('#filter-clear').addEventListener('click', () => {
 /* ================= Списки камер (не зависит от сессии) ================= */
 const W = { active: [], archived: [], sel: null, items: [], more: false, loading: false, listText: '', dirty: false, timer: null };
 const WPAGE = 50;
+const TYPE_LABEL = { iflow: 'iFlow', findface: 'FindFace Multi', dahua: 'Dahua' };
 const wconn = c => {
-  const t = c.type === 'findface' ? 'FindFace Multi' : c.type === 'iflow' ? 'iFlow' : '';
+  const t = TYPE_LABEL[c.type] || '';
   if (!t) return 'подключение неизвестно';
   return [t, c.host, c.ff_camera_id != null && c.type === 'findface' ? 'ID ' + c.ff_camera_id : ''].filter(Boolean).join(' · ');
 };
@@ -1080,7 +1081,7 @@ function renderAdminCams() {
   setHTML(box, ADM.cams.map(c => {
     const ff = c.type === 'findface', id = esc(c.id);
     let h = `<div class="aitem"><div class="arow"><div><div class="a-name">${esc(c.name)}</div><div class="a-sub mono">${camSub(c)}</div></div>` +
-      `<span class="tbadge ${ff ? 'findface' : 'iflow'}">${ff ? 'FindFace Multi' : 'iFlow'}</span>` +
+      `<span class="tbadge ${c.type === 'findface' ? 'findface' : c.type === 'dahua' ? 'dahua' : 'iflow'}">${esc(TYPE_LABEL[c.type] || c.type)}</span>` +
       `<span class="stpill${c.enabled ? ' on' : ''}">${c.enabled ? 'Включена' : 'Выключена'}</span>` +
       `<div class="a-acts"><button class="abtn" data-act="c-edit" data-id="${id}"><i class="ti ti-settings"></i>Изменить</button>` +
       `<button class="delbtn" data-act="c-del" data-id="${id}"><i class="ti ti-trash"></i>Удалить</button></div></div>`;
@@ -1165,6 +1166,7 @@ $('#c-list').addEventListener('click', async e => {
 /* модальное окно камеры */
 const cm = {
   modal: $('#cam-modal'), name: $('#cm-name'), hostI: $('#cm-host-i'), port: $('#cm-port'), user: $('#cm-user'), pass: $('#cm-pass'),
+  hostD: $('#cm-host-d'), portD: $('#cm-port-d'), userD: $('#cm-user-d'), passD: $('#cm-pass-d'),
   hostF: $('#cm-host-f'), ffid: $('#cm-ffid'), en: $('#cm-enabled'), err: $('#cm-err'), save: $('#cm-save'),
 };
 function cmSetType(t) {
@@ -1187,6 +1189,11 @@ function openCamModal(c) {
   cm.user.value = c && c.type === 'iflow' ? c.user || '' : '';
   cm.pass.value = '';
   cm.pass.placeholder = c && c.has_password ? 'не менять' : '';
+  cm.hostD.value = c && c.type === 'dahua' ? c.host || '' : '';
+  cm.portD.value = c && c.type === 'dahua' && c.port ? c.port : 80;
+  cm.userD.value = c && c.type === 'dahua' ? c.user || '' : '';
+  cm.passD.value = '';
+  cm.passD.placeholder = c && c.has_password ? 'не менять' : '';
   cm.hostF.value = c && c.type === 'findface' ? c.host || '' : '';
   cm.ffid.value = c && c.type === 'findface' && c.ff_camera_id != null ? c.ff_camera_id : '';
   cm.en.checked = c ? !!c.enabled : true;
@@ -1212,12 +1219,15 @@ $('#cam-form').addEventListener('submit', async e => {
   const name = cm.name.value.trim();
   if (!name) { cmFail('Укажите название камеры'); cm.name.focus(); return; }
   const body = { name, type: t, enabled: cm.en.checked };
-  if (t === 'iflow') {
-    const host = cm.hostI.value.trim(), port = parseInt(cm.port.value, 10);
-    if (!host) { cmFail('Укажите IP-адрес камеры'); cm.hostI.focus(); return; }
-    if (!(port >= 1 && port <= 65535)) { cmFail('Порт должен быть числом от 1 до 65535'); cm.port.focus(); return; }
-    body.host = host; body.port = port; body.user = cm.user.value.trim();
-    if (cm.pass.value) body.password = cm.pass.value;   // пусто при редактировании = оставить прежний
+  if (t === 'iflow' || t === 'dahua') {
+    const d = t === 'dahua';
+    const hostEl = d ? cm.hostD : cm.hostI, portEl = d ? cm.portD : cm.port;
+    const userEl = d ? cm.userD : cm.user, passEl = d ? cm.passD : cm.pass;
+    const host = hostEl.value.trim(), port = parseInt(portEl.value, 10);
+    if (!host) { cmFail('Укажите IP-адрес камеры'); hostEl.focus(); return; }
+    if (!(port >= 1 && port <= 65535)) { cmFail('Порт должен быть числом от 1 до 65535'); portEl.focus(); return; }
+    body.host = host; body.port = port; body.user = userEl.value.trim();
+    if (passEl.value) body.password = passEl.value;   // пусто при редактировании = оставить прежний
   } else {
     const host = cm.hostF.value.trim(), ff = cm.ffid.value.trim();
     if (!host) { cmFail('Укажите IP-адрес сервера FindFace'); cm.hostF.focus(); return; }

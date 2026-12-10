@@ -386,6 +386,7 @@ select.fin{ cursor:pointer; }
 .tbadge{ display:inline-flex; align-items:center; padding:4px 11px; border-radius:999px; font-size:12px; font-weight:600; background:var(--bg-surface); color:var(--text-secondary); white-space:nowrap; justify-self:start; }
 .tbadge.iflow{ background:var(--accent-blue-bg); color:var(--accent-blue); }
 .tbadge.findface{ background:rgba(139,92,246,0.14); color:var(--accent-purple); }
+.tbadge.dahua{ background:var(--accent-yellow-bg); color:#b45309; }
 .stpill{ display:inline-flex; align-items:center; gap:6px; padding:4px 11px; border-radius:999px; font-size:12px; font-weight:600; background:var(--bg-surface); color:var(--text-tertiary); white-space:nowrap; }
 .stpill::before{ content:""; width:7px; height:7px; border-radius:50%; background:currentColor; }
 .stpill.on{ background:var(--accent-green-bg); color:var(--accent-green); }

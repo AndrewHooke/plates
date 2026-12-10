@@ -316,6 +316,7 @@
     <div class="seg" id="cm-type" role="radiogroup" aria-label="Тип API">
       <button type="button" class="seg-b" role="radio" aria-checked="false" data-type="iflow"><b>iFlow</b><span>Приложение опрашивает камеру по ISAPI</span></button>
       <button type="button" class="seg-b" role="radio" aria-checked="false" data-type="findface"><b>FindFace Multi</b><span>Сервер FindFace присылает вебхуки</span></button>
+      <button type="button" class="seg-b" role="radio" aria-checked="false" data-type="dahua"><b>Dahua</b><span>Приложение опрашивает камеру по eventManager</span></button>
     </div>
     <div class="pdesc cm-lock" id="cm-lock" hidden>Тип нельзя изменить после создания.</div>
     <div id="cm-fields" hidden>
@@ -329,6 +330,16 @@
         <div class="fld2">
           <label class="fld"><span class="cap">Логин</span><input id="cm-user" class="stf-in fin" autocomplete="off" spellcheck="false"></label>
           <label class="fld"><span class="cap">Пароль</span><input id="cm-pass" class="stf-in fin" type="password" autocomplete="new-password"></label>
+        </div>
+      </div>
+      <div data-for="dahua" hidden>
+        <div class="fld2">
+          <label class="fld"><span class="cap">IP-адрес камеры</span><input id="cm-host-d" class="stf-in fin mono" autocomplete="off" placeholder="31.173.97.42" spellcheck="false"></label>
+          <label class="fld fld-port"><span class="cap">Порт</span><input id="cm-port-d" class="stf-in fin mono" type="number" min="1" max="65535" value="80"></label>
+        </div>
+        <div class="fld2">
+          <label class="fld"><span class="cap">Логин</span><input id="cm-user-d" class="stf-in fin" autocomplete="off" spellcheck="false"></label>
+          <label class="fld"><span class="cap">Пароль</span><input id="cm-pass-d" class="stf-in fin" type="password" autocomplete="new-password"></label>
         </div>
       </div>
       <div data-for="findface" hidden>

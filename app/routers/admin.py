@@ -21,7 +21,7 @@ def _pub(d: dict) -> dict:
 
 class CameraIn(BaseModel):
     name: Optional[str] = None
-    type: Literal["iflow", "findface"]
+    type: Literal["iflow", "findface", "dahua"]
     enabled: bool = True
     host: Optional[str] = None
     port: Optional[int] = None
@@ -32,7 +32,7 @@ class CameraIn(BaseModel):
 
 class CameraPut(BaseModel):
     name: Optional[str] = None
-    type: Optional[Literal["iflow", "findface"]] = None
+    type: Optional[Literal["iflow", "findface", "dahua"]] = None
     enabled: Optional[bool] = None
     host: Optional[str] = None
     port: Optional[int] = None
@@ -54,7 +54,7 @@ def _finish(d: dict, creating: bool) -> dict:
     if isinstance(d["port"], bool) or not 1 <= d["port"] <= 65535:
         raise HTTPException(422, "Порт должен быть числом от 1 до 65535")
     d["user"] = (d.get("user") or "").strip() or "admin"
-    if d["type"] == "iflow":
+    if d["type"] in ("iflow", "dahua"):
         d["ff_camera_id"] = None
         if creating and not d.get("password"):
             raise HTTPException(422, "Укажите пароль камеры")

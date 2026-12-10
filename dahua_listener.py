@@ -10,9 +10,18 @@
 с digest-авторизацией и держит его открытым. Камера ничего не инициирует,
 поэтому белый IP нужен только камере, серверу он не нужен.
 
-Запуск на всю смену (всё пишется в файлы, терминал не нужен):
+Использование как модуль (так его запускает ingest.py):
 
-    DAHUA_PASSWORD='...' nohup python3 dahua_listener.py > /dev/null 2>&1 &
+    from dahua_listener import listen
+
+    def on_plate(event):
+        print(event["plate"], event["event_time"])
+
+    listen(on_plate)            # блокирующий вызов, работает бесконечно
+
+Или запуск напрямую (пишет номера и сырой поток в DAHUA_OUT_DIR):
+
+    DAHUA_PASSWORD='...' nohup python3 -u dahua_listener.py > /dev/null 2>&1 &
 
 Быстрая проверка связи на 20 секунд (в данные ничего не пишет):
 
@@ -131,8 +140,8 @@ def _extract_plate(obj):
     return "", None
 
 
-def _event_time(utc, utc_ms):
-    """UTC-секунды и миллисекунды с камеры -> локальное время человека."""
+def _fmt_utc(utc, utc_ms):
+    """UTC-секунды и миллисекунды с камеры -> локальное 'YYYY-MM-DD HH:MM:SS'."""
     if not isinstance(utc, (int, float)) or utc <= 0:
         return None
     try:
@@ -171,7 +180,7 @@ def _open_stream(url, read_timeout):
     return opener.open(req, timeout=read_timeout)
 
 
-def _stream_once(url, raw_path, counters, read_timeout):
+def _stream_once(url, raw_path, counters, read_timeout, on_event):
     """Одно соединение: читаем строки, пока камера их шлёт. Вернулись — переподключимся."""
     log.info("подключаюсь к %s", url)
     resp = _open_stream(url, read_timeout)
@@ -225,7 +234,7 @@ def _stream_once(url, raw_path, counters, read_timeout):
                 brace += _brace_delta(line)
                 if brace <= 0:
                     collecting = False
-                    _handle_json("\n".join(json_lines), cur_meta, raw_path, counters)
+                    _handle_json("\n".join(json_lines), cur_meta, raw_path, counters, on_event)
                     json_lines = []
                     brace = 0
                     cur_meta = None
@@ -243,7 +252,7 @@ def _stream_once(url, raw_path, counters, read_timeout):
                 brace = _brace_delta(first)
                 collecting = brace > 0
                 if not collecting:
-                    _handle_json(first, cur_meta, raw_path, counters)
+                    _handle_json(first, cur_meta, raw_path, counters, on_event)
                     cur_meta = None
                 continue
 
@@ -262,7 +271,7 @@ def _stream_once(url, raw_path, counters, read_timeout):
             pass
 
 
-def _handle_json(text, meta, raw_path, counters):
+def _handle_json(text, meta, raw_path, counters, on_event=None):
     meta = meta or {}
     try:
         obj = json.loads(text)
@@ -281,15 +290,16 @@ def _handle_json(text, meta, raw_path, counters):
     plate, source = _extract_plate(obj)
     utc = obj.get("UTC")
     utc_ms = obj.get("UTCMS")
+    received_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
     record = {
-        "received_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "received_at": received_at,
         "code": meta.get("code"),
         "action": meta.get("action"),
         "index": meta.get("index"),
         "plate": plate or None,
         "plate_source": source,
-        "event_time": _event_time(utc, utc_ms),
+        "event_time": _fmt_utc(utc, utc_ms),
         "utc": utc,
         "utc_ms": utc_ms,
     }
@@ -299,25 +309,49 @@ def _handle_json(text, meta, raw_path, counters):
     except OSError as e:
         log.error("не записал событие: %s", e)
 
-    if plate:
-        counters["plates"] += 1
-        log.info(
-            "НОМЕР %s  (событие камеры: %s, получено: %s)",
-            plate,
-            record["event_time"] or "без времени",
-            record["received_at"],
-        )
-        try:
-            _append_jsonl(os.path.join(OUT_DIR, "plates.jsonl"), record)
-        except OSError as e:
-            log.error("не записал номер: %s", e)
-    else:
+    if not plate:
         log.info(
             "событие без номера (code=%s action=%s): %s",
             meta.get("code"),
             meta.get("action"),
             json.dumps(obj, ensure_ascii=False)[:300],
         )
+        return
+
+    counters["plates"] += 1
+    log.info(
+        "НОМЕР %s  (событие камеры: %s, получено: %s)",
+        plate,
+        record["event_time"] or "без времени",
+        received_at,
+    )
+    try:
+        _append_jsonl(os.path.join(OUT_DIR, "plates.jsonl"), record)
+    except OSError as e:
+        log.error("не записал номер: %s", e)
+
+    if on_event is not None:
+        try:
+            on_event({
+                "plate": plate,
+                "original_plate": None,
+                "event_time": record["event_time"] or received_at,
+                "received_at": received_at,
+                "channel": None,
+                "device_id": None,
+                "direction": None,
+                "confidence": None,
+                "plate_color": None,
+                "plate_type": None,
+                "vehicle_type": None,
+                "country": None,
+                "stamp": None,  # DAHUA присылает номер без картинки в этом потоке
+                "code": meta.get("code"),
+                "action": meta.get("action"),
+                "raw": text,
+            })
+        except Exception as e:  # noqa: BLE001 — чужой колбэк не должен рвать поток
+            log.exception("ошибка в обработчике события: %r", e)
 
 
 # ---------------------------------------------------------------- запуск
@@ -325,6 +359,8 @@ def _handle_json(text, meta, raw_path, counters):
 
 def _setup_logging(out_dir):
     os.makedirs(out_dir, exist_ok=True)
+    if log.handlers:  # уже настроен (повторный вызов из того же процесса)
+        return
     log.setLevel(logging.DEBUG)
     fmt = logging.Formatter("%(asctime)s %(levelname)-7s %(message)s", "%Y-%m-%d %H:%M:%S")
 
@@ -338,47 +374,37 @@ def _setup_logging(out_dir):
     log.addHandler(sh)
 
 
-def main():
-    global OUT_DIR
+def _run(on_event=None, codes=None, duration=0, probe=False, out_dir=None, read_timeout=None):
+    """Основной цикл: подключение, переподключения, запись в файлы и вызов on_event."""
+    global OUT_DIR, _stop
+    _stop = False
 
-    ap = argparse.ArgumentParser(description="Приём номеров с камер DAHUA")
-    ap.add_argument("--probe", action="store_true",
-                    help="привязаться на 20 секунд и показать, что приходит (в данные не пишет)")
-    ap.add_argument("--duration", type=int, default=0,
-                    help="работать N секунд и выйти (0 — бесконечно)")
-    ap.add_argument("--codes", default=CODES, help="список кодов событий, через запятую")
-    ap.add_argument("--out", default=OUT_DIR, help="каталог для логов и данных")
-    args = ap.parse_args()
+    out_dir = out_dir or OUT_DIR
+    OUT_DIR = out_dir
+    codes = codes or CODES
+    if read_timeout is None:
+        read_timeout = 5 if probe else READ_TIMEOUT
 
-    OUT_DIR = args.out
-    codes = args.codes
-
-    if not PASSWORD:
-        sys.exit("Задайте переменную окружения DAHUA_PASSWORD")
-
-    _setup_logging(OUT_DIR)
-    signal.signal(signal.SIGINT, _handle_signal)
-    signal.signal(signal.SIGTERM, _handle_signal)
+    _setup_logging(out_dir)
 
     url = "http://{}:{}/cgi-bin/eventManager.cgi?action=attach&codes={}".format(
         HOST, PORT, urllib.parse.quote("[{}]".format(codes))
     )
-    raw_name = datetime.now().strftime("%Y-%m-%d") + ".log"
-    raw_path = os.path.join(OUT_DIR, "raw", raw_name)
+    raw_path = os.path.join(
+        out_dir, "raw", datetime.now().strftime("%Y-%m-%d") + ".log"
+    )
     os.makedirs(os.path.dirname(raw_path), exist_ok=True)
 
-    probe_deadline = time.time() + 20 if args.probe else 0
-    deadline = time.time() + args.duration if args.duration else 0
+    probe_deadline = time.time() + 20 if probe else 0
+    deadline = time.time() + duration if duration else 0
 
     counters = {"bytes": 0, "events": 0, "plates": 0}
     backoff = RECONNECT_DELAY
-    # в режиме probe короткий таймаут, чтобы проверять дедлайн, а не висеть на readline
-    read_timeout = 5 if args.probe else READ_TIMEOUT
 
     log.info(
         "старт: камера %s:%s, коды [%s], вывод %s%s",
-        HOST, PORT, codes, OUT_DIR,
-        " (режим probe, 20 секунд)" if args.probe else "",
+        HOST, PORT, codes, out_dir,
+        " (режим probe, 20 секунд)" if probe else "",
     )
 
     while not _stop:
@@ -388,7 +414,7 @@ def main():
         if deadline and time.time() > deadline:
             break
         try:
-            _stream_once(url, raw_path, counters, read_timeout)
+            _stream_once(url, raw_path, counters, read_timeout, on_event)
             backoff = RECONNECT_DELAY
         except urllib.error.HTTPError as e:
             if e.code == 401:
@@ -399,7 +425,7 @@ def main():
             log.error("камера недоступна: %s", e.reason)
         except OSError as e:
             log.error("ошибка сети: %s", e)
-        except Exception as e:  # не даём падению убить полсуточной смены
+        except Exception as e:  # noqa: BLE001 — не даём падению убить полсуточной смены
             log.exception("непредвиденная ошибка: %r", e)
 
         if _stop:
@@ -411,6 +437,40 @@ def main():
         "итог: байт принято %d, событий %d, номеров %d",
         counters["bytes"], counters["events"], counters["plates"],
     )
+
+
+def listen(on_event, retry_delay=None):
+    """Слушает камеру и вызывает on_event(dict) для каждого номера. Бесконечный цикл.
+
+    Параметры камеры берутся из окружения (DAHUA_HOST, DAHUA_PORT, DAHUA_USER,
+    DAHUA_PASSWORD) — так его запускает ingest.py.
+    """
+    if not PASSWORD:
+        raise SystemExit("dahua_listener: задайте переменную окружения DAHUA_PASSWORD")
+    global RECONNECT_DELAY
+    if retry_delay:
+        RECONNECT_DELAY = retry_delay
+    _run(on_event=on_event)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Приём номеров с камер DAHUA")
+    ap.add_argument("--probe", action="store_true",
+                    help="привязаться на 20 секунд и показать, что приходит (в данные не пишет)")
+    ap.add_argument("--duration", type=int, default=0,
+                    help="работать N секунд и выйти (0 — бесконечно)")
+    ap.add_argument("--codes", default=CODES, help="список кодов событий, через запятую")
+    ap.add_argument("--out", default=OUT_DIR, help="каталог для логов и данных")
+    args = ap.parse_args(argv)
+
+    if not PASSWORD:
+        sys.exit("Задайте переменную окружения DAHUA_PASSWORD")
+
+    signal.signal(signal.SIGINT, _handle_signal)
+    signal.signal(signal.SIGTERM, _handle_signal)
+
+    _run(on_event=None, codes=args.codes, duration=args.duration,
+         probe=args.probe, out_dir=args.out)
 
 
 if __name__ == "__main__":

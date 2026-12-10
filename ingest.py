@@ -1,11 +1,16 @@
 #!/usr/bin/env python3
-"""Ingest: камеры (ISAPI alertStream) -> БД распознавания (SQLite).
+"""Ingest: камеры -> БД распознавания (SQLite).
+
+iFlow-камеры опрашиваются по ISAPI alertStream (anpr_listener.py),
+DAHUA-камеры — по eventManager.cgi (dahua_listener.py); к обеим приложение
+подключается само, поэтому на каждую включённую такую камеру заводится
+свой дочерний процесс. FindFace Multi, наоборот, сам присылает вебхуки.
 
 Камеры берутся из списка камер приложения (load_cameras), список перечитывается без перезапуска.
 Приём вебхуков FindFace Multi (app/findface.py) поднимается в супервизоре (порт env FINDFACE_WEBHOOK_PORT, 8189).
 
-    python ingest.py                    # супервизор: по дочернему процессу на каждую включённую камеру iflow + вебхук FindFace
-    python ingest.py --camera CAM-103   # одна камера из cameras.json (так запускается каждый дочерний процесс)
+    python ingest.py                    # супервизор: по дочернему процессу на каждую камеру iflow/dahua + вебхук FindFace
+    python ingest.py --camera CAM-103   # одна камера (так запускается каждый дочерний процесс)
 
 Падение дочернего процесса -> перезапуск через RESTART_DELAY секунд. Ctrl+C / SIGTERM завершают всех.
 Пароль камеры в логи не пишется. БД общая, SQLite в режиме WAL допускает параллельную запись.
@@ -26,6 +31,9 @@ from app.cameras import Camera, CameraConfigError, load_cameras
 DB_URL = os.environ.get("RECOGNITION_DB_URL", "sqlite:///data/recognition.db")
 PHOTO_DIR = os.environ.get("PHOTO_DIR", "data/photos")
 RESTART_DELAY = 5  # пауза перед перезапуском упавшего дочернего процесса, с
+# типы камер, к которым приложение подключается само (по процессу на камеру);
+# findface сюда не входит — его события приходят вебхуками
+POLL_TYPES = ("iflow", "dahua")
 
 # кириллические двойники -> латиница (камера отдаёт номера латиницей)
 _CYR2LAT = str.maketrans("АВЕКМНОРСТУХ", "ABEKMHOPCTYX")
@@ -125,26 +133,38 @@ def insert_row(conn, row):
 
 # ---------------------------------------------------------------- одна камера
 def child_env(cam: Camera, base=None) -> dict:
-    """Окружение дочернего процесса: параметры камеры для anpr_listener."""
+    """Окружение дочернего процесса: параметры камеры для listener'а соответствующего типа."""
     env = dict(base if base is not None else os.environ)
-    env.update(CAMERA_HOST=cam.address, CAMERA_USER=cam.user, CAMERA_PASSWORD=cam.password)
+    if cam.type == "dahua":
+        env.update(DAHUA_HOST=cam.host, DAHUA_PORT=str(cam.port),
+                   DAHUA_USER=cam.user, DAHUA_PASSWORD=cam.password)
+    else:
+        env.update(CAMERA_HOST=cam.address, CAMERA_USER=cam.user, CAMERA_PASSWORD=cam.password)
     return env
 
 
 def run_camera(cam: Camera):
     """Слушает одну камеру и пишет события в БД с camera_id из конфига."""
-    for k, v in child_env(cam).items():  # anpr_listener читает env при импорте
+    for k, v in child_env(cam).items():  # listener читает env при импорте
         os.environ[k] = v
-    os.environ.setdefault("ANPR_SAVE_PICTURES", "1")
-    os.environ.setdefault("ANPR_SAVE_DIR", PHOTO_DIR)
-    os.makedirs(os.environ["ANPR_SAVE_DIR"], exist_ok=True)
-    import anpr_listener
 
     if not cam.password:
         raise SystemExit(f"ingest: у камеры {cam.id} в cameras.json не задан password")
+
+    if cam.type == "dahua":
+        import dahua_listener
+        listen = dahua_listener.listen
+        target = sqlite_path(DB_URL)
+    else:
+        os.environ.setdefault("ANPR_SAVE_PICTURES", "1")
+        os.environ.setdefault("ANPR_SAVE_DIR", PHOTO_DIR)
+        os.makedirs(os.environ["ANPR_SAVE_DIR"], exist_ok=True)
+        import anpr_listener
+        listen = anpr_listener.listen
+        target = f"{sqlite_path(DB_URL)}; фото -> {os.environ['ANPR_SAVE_DIR']}"
+
     conn = open_db()
-    print(f"ingest: камера {cam.id} ({cam.address}) -> {sqlite_path(DB_URL)}; "
-          f"фото -> {os.environ['ANPR_SAVE_DIR']}", flush=True)
+    print(f"ingest: камера {cam.id} ({cam.type} {cam.address}) -> {target}", flush=True)
 
     def on_event(ev):
         row = event_to_row(ev, cam.id)
@@ -157,7 +177,7 @@ def run_camera(cam: Camera):
             return
         print(f"[{row['event_time']}] {cam.id} #{eid} {row['plate']} conf={row['confidence']}", flush=True)
 
-    anpr_listener.listen(on_event)
+    listen(on_event)
 
 
 # ---------------------------------------------------------------- супервизор
@@ -170,7 +190,7 @@ def _fingerprint(c) -> tuple:
 
 
 def _desired(cams) -> dict:
-    return {c.id: c for c in cams if c.enabled and getattr(c, "type", "iflow") == "iflow"}
+    return {c.id: c for c in cams if c.enabled and getattr(c, "type", "iflow") in POLL_TYPES}
 
 
 def supervise(get_cams=None, restart_delay=RESTART_DELAY, spawn=None, sleep=time.sleep, stop=None,
@@ -264,9 +284,9 @@ def main(argv=None):
             cams = load_cameras()
         except CameraConfigError as e:
             raise SystemExit(f"ingest: ошибка конфигурации камер: {e}")
-        cam = next((c for c in cams if c.id == a.camera and getattr(c, "type", "iflow") == "iflow"), None)
+        cam = next((c for c in cams if c.id == a.camera and getattr(c, "type", "iflow") in POLL_TYPES), None)
         if cam is None:
-            raise SystemExit(f"ingest: камера iflow «{a.camera}» не найдена в списке камер")
+            raise SystemExit(f"ingest: камера iflow/dahua «{a.camera}» не найдена в списке камер")
         return run_camera(cam)
     supervise()
 

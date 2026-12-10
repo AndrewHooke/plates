@@ -5,6 +5,8 @@ cameras.json (путь — env CAMERAS_FILE) — только источник �
 Формат файла: {"cameras":[{"id":"CAM-103","name":"Зона АЧС-1","type":"iflow","host":"192.168.1.3",
   "port":80,"user":"admin","password":"...","enabled":true}, ...]}; для type=findface вместо порта/пароля
 нужен ff_camera_id (id камеры на сервере FindFace Multi, host — адрес сервера).
+Для type=dahua — как для iflow (host, port, user, password): приложение само подключается
+к камере и читает поток событий eventManager.cgi.
 Обязательны id и host; type (по умолчанию iflow), port (80) и enabled (true) опциональны.
 Модуль не импортирует fastapi — его использует и бэкенд, и ingest.py (отдельный процесс).
 """
@@ -17,7 +19,7 @@ from pathlib import Path
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_FILE = "cameras.json"
-CAMERA_TYPES = ("iflow", "findface")
+CAMERA_TYPES = ("iflow", "findface", "dahua")
 SEEDED_KEY = "cameras_seeded"
 
 
@@ -30,7 +32,7 @@ class Camera:
     id: str
     name: str
     host: str
-    type: str = "iflow"  # 'iflow' | 'findface'
+    type: str = "iflow"  # 'iflow' | 'findface' | 'dahua'
     port: int = 80
     user: str = "admin"
     password: str = ""
@@ -80,11 +82,11 @@ def parse_cameras(data, source: str = "cameras.json") -> list[Camera]:
         host = _str(item, "host", where, required=True)
         ctype = item.get("type") or "iflow"
         if ctype not in CAMERA_TYPES:
-            raise CameraConfigError(f"{where}: type должен быть «iflow» или «findface»")
+            raise CameraConfigError(f"{where}: type должен быть «iflow», «findface» или «dahua»")
         ff = item.get("ff_camera_id")
         if ctype == "findface" and (isinstance(ff, bool) or not isinstance(ff, int) or ff <= 0):
             raise CameraConfigError(f"{where}: для findface нужен ff_camera_id — целое число больше 0")
-        if ctype == "iflow":
+        if ctype != "findface":
             ff = None
         port = item.get("port", 80)
         if port is None:
